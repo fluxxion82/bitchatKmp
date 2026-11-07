@@ -109,4 +109,4 @@ Successful chip identification, successful protocol initialization, and successf
 
 February recovery records described an Adafruit breakout and a software change to GPIO 71. The breakout in use now is wired without RST (see [Adafruit RFM9x breakout](#adafruit-rfm9x-breakout)), so those reset instructions do not apply to it either. Both February PCB exports instead route RESET to header 7/PC9. The earlier claim “GPIO 71 = physical pin 7” was wrong. The September 9 SPI0 diagnosis was also wrong. Historical records retain their original observations with correction notices; copied Obsidian notes must not be mistaken for a newer hardware baseline.
 
-See [LoRa setup](LORA_SETUP.md), [MeshCore setup](../../../docs/meshcore-orangepi-setup.md), [Meshtastic setup](../../../docs/meshtastic-orangepi-setup.md), and [touch input](TOUCH_SETUP.md).
+See [LoRa setup](LORA_SETUP.md) and [touch input](TOUCH_SETUP.md); the MeshCore and Meshtastic setup guides are kept outside this repository.

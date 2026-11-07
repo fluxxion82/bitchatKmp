@@ -9,4 +9,4 @@ From the repository root use `scripts/configure-pi-lora.sh --help` for the audit
 
 Preserve Meshtastic node identity, channels, keys, and RF settings. Keep its service installed and disabled at boot; the app starts it when the saved protocol is Meshtastic. Do not blindly restart it during installation while another protocol owns SPI.
 
-See the [Meshtastic guide](../../docs/meshtastic-orangepi-setup.md) for build and readiness checks and [LoRa testing](../LORA_TESTING.md) for a read-only probe.
+See [LoRa testing](../LORA_TESTING.md) for a read-only probe; the Meshtastic setup guide is kept outside this repository.

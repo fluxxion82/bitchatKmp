@@ -45,7 +45,7 @@ lora_irq_pin = 70
 # Omit lora_reset_pin.
 ```
 
-Keep protocol-specific RF settings and credentials unchanged. See [MeshCore setup](../../../docs/meshcore-orangepi-setup.md) and [Meshtastic setup](../../../docs/meshtastic-orangepi-setup.md) for build and readiness checks.
+Keep protocol-specific RF settings and credentials unchanged. The MeshCore and Meshtastic setup guides are kept outside this repository; [LoRa testing](../../../scripts/LORA_TESTING.md) has the read-only probe.
 
 ## Probe and select
 

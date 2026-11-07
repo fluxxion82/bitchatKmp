@@ -1,49 +1,41 @@
 # Touch input on Orange Pi Zero 3
 
-## Current HDMI/USB capacitive screen
-
-The current screen provides HDMI video and USB touch (`QDtech MPI5001`); it uses no header GPIO or SPI. Keep CardKB enabled and keep the LoRa SPI1 overlay (`spi1-cs1-lora` on a fresh board, `spi1-cs1-touch` on the first board), because it supplies the radio's CS1. See the [current PCB profile](ORANGEPI_ZERO3_PCB.md).
-
-The app startup helper accepts a readable `QDtech MPI5001` or `XPT2046 Touchscreen` input node and a readable `CardKb-I2C` node. `BITCHAT_TOUCH_NAME` can override the exact touch name. It waits at most 20 seconds, then starts with an accurate missing-device message. The app discovers touch capabilities independently.
-
-The explicit LoRa/USB runtime setup disables `xpt2046-touch.service` for this USB profile. Do not install or start the SPI-touch daemon below for the USB screen. The app unit retains `After=multi-user.target cardkb.service` ordering; it does not depend on the obsolete touchscreen daemon.
-
-## Historical Elecrow resistive screen setup
-
-The remaining sections record the previous GPIO/SPI XPT2046 setup. They are for that screen only. Header SPI bank labels have been corrected; physical pin 26 / PC10 / GPIO 74 below is the old screen's software chip select, never the LoRa RESET pin.
-
-This document explains how touch input was configured for the embedded Bitchat app running on an Orange Pi Zero 3 with an Elecrow 5" 800x480 HDMI display with resistive touchscreen.
-
 Navigation:
 - embedded app overview: [`../README.md`](../README.md)
 
-## Hardware Overview
+## Current HDMI/USB capacitive screen
 
-- **SBC**: Orange Pi Zero 3 (Allwinner H618 SoC)
-- **Display**: Elecrow 5" HDMI 800x480 with XPT2046 resistive touch controller
-- **Touch Interface**: SPI (not USB)
+The current screen provides HDMI video and USB touch (`QDtech MPI5001`); it uses no header GPIO or SPI.
 
-## The Problem
+- Keep CardKB enabled.
+- Keep the LoRa SPI1 overlay (`spi1-cs1-lora` on a fresh board, `spi1-cs1-touch` on the first board), because it supplies the radio's CS1. See the [current PCB profile](ORANGEPI_ZERO3_PCB.md).
+- The startup helper accepts a readable `QDtech MPI5001` or `XPT2046 Touchscreen` input node and a readable `CardKb-I2C` node; `BITCHAT_TOUCH_NAME` overrides the exact touch name. It waits at most 20 seconds, then starts with an accurate missing-device message. The app discovers touch capabilities independently.
+- The explicit LoRa/USB runtime setup disables `xpt2046-touch.service` for this USB profile. Do not install or start the SPI-touch daemon below for the USB screen.
+- The app unit retains `After=multi-user.target cardkb.service` ordering; it does not depend on the obsolete touchscreen daemon.
 
-The Elecrow display uses an **XPT2046** (ADS7846-compatible) SPI-based resistive touch controller. Unlike USB touchscreens that appear as `/dev/input/eventX` automatically, SPI touch requires:
+## Historical Elecrow resistive screen setup
 
-1. SPI bus enabled on the SBC
-2. Correct pin wiring between display and SBC
-3. A driver or daemon to read SPI and create an input device
+The remaining sections record the previous GPIO/SPI XPT2046 setup, for that screen only. Header SPI bank labels have been corrected; physical pin 26 / PC10 / GPIO 74 below is the old screen's software chip select, never the LoRa RESET pin.
 
-### Issue 1: SPI Not Enabled
+### Hardware
 
-The Orange Pi Zero 3's default device tree had SPI1 disabled. We had to **manually create** a custom device tree overlay to enable it.
+Orange Pi Zero 3 (Allwinner H618) with an Elecrow 5" HDMI 800x480 display; its XPT2046 (ADS7846-compatible) resistive controller is on SPI, not USB. No kernel driver is loaded, so a Python daemon (`xpt2046_touch.py`) reads SPI with a software CS, creates a uinput device and emits evdev touch events. The app (`TouchInput.kt`) reads `/dev/input/event0`.
 
-**Solution**: Create the overlay file from source.
+### The three issues
 
-**Step 1**: Create the device tree source file:
+| Issue | Cause | Solution |
+|-------|-------|----------|
+| SPI not enabled | Default device tree has SPI1 disabled | Hand-built overlay `spi1-enable` (step 1) |
+| Chip select mismatch | Display expects T_CS on pin 26 (PC10); hardware SPI1 CS is pin 24 (PH9) | Software CS on GPIO 74 (PC10, pin 26); alternative: solder a jumper from pin 24 to pin 26 |
+| SPI mode | Mode 2 returns Y and Z but X always 0; Mode 0 returns valid X, Y and Z | SPI Mode 0 |
 
-```bash
-sudo nano /tmp/spi1-enable.dts
-```
+Pins T_CLK 23, T_DIN 19 and T_DO 21 match the SPI1 header pins; only T_CS differs.
 
-Paste this content:
+### Setup
+
+#### 1. Enable SPI1 (one-time)
+
+Create `/tmp/spi1-enable.dts` (`sudo nano /tmp/spi1-enable.dts`):
 
 ```dts
 /dts-v1/;
@@ -70,144 +62,33 @@ Paste this content:
 };
 ```
 
-**Step 2**: Compile the overlay:
+The `.dtbo` filename must start with `sun50i-h616-` to match the `overlay_prefix` in `/boot/armbianEnv.txt`, even though the chip is H618.
 
 ```bash
-# Install device tree compiler if needed
 sudo apt install device-tree-compiler
-
-# Compile .dts to .dtbo
 sudo dtc -@ -I dts -O dtb -o /boot/dtb/allwinner/overlay/sun50i-h616-spi1-enable.dtbo /tmp/spi1-enable.dts
-```
-
-**Important**: The filename must start with `sun50i-h616-` to match the `overlay_prefix` in `/boot/armbianEnv.txt`. Even though the chip is H618, Armbian uses `sun50i-h616` as the prefix.
-
-**Step 3**: Enable the overlay in `/boot/armbianEnv.txt`:
-
-```bash
-sudo nano /boot/armbianEnv.txt
-```
-
-Add or modify the overlays line:
-
-```
-overlays=spi1-enable
-```
-
-**Step 4**: Reboot:
-
-```bash
+sudo nano /boot/armbianEnv.txt   # add or modify: overlays=spi1-enable
 sudo reboot
+ls /dev/spidev*                  # should show /dev/spidev1.0
 ```
 
-**Step 5**: Verify SPI is available:
+#### 2. Software chip select on GPIO 74
+
+To make it persistent, add the commands to `/etc/rc.local` or create a systemd service.
 
 ```bash
-ls /dev/spidev*
-# Should show: /dev/spidev1.0
-```
-
-### Issue 2: Chip Select (CS) Pin Mismatch
-
-**This was the critical issue.**
-
-The Elecrow display expects the touch CS (chip select) pin on **physical pin 26** of the GPIO header. However, the Orange Pi Zero 3's hardware SPI1 CS is on **physical pin 24**.
-
-| Signal | Elecrow Expects | OPi Zero 3 SPI1 |
-|--------|-----------------|-----------------|
-| T_CS   | Pin 26 (PC10)   | Pin 24 (PH9)    |
-| T_CLK  | Pin 23          | Pin 23 ✓        |
-| T_DIN  | Pin 19          | Pin 19 ✓        |
-| T_DO   | Pin 21          | Pin 21 ✓        |
-
-**Hardware Fix Option**: Solder a jumper wire from pin 24 to pin 26.
-
-**Software Fix (what we used)**: Use GPIO 74 (PC10, pin 26) as a software-controlled chip select instead of the hardware SPI CS.
-
-### Issue 3: SPI Mode
-
-The XPT2046 can work with different SPI modes. After testing:
-
-- **Mode 2**: Returns data for Y and Z channels, but X always 0
-- **Mode 0**: Returns valid data for X, Y, and Z channels ✓
-
-We use **SPI Mode 0** for reliable operation.
-
-## The Software Solution
-
-Since there's no kernel driver loaded for the XPT2046, we created a **Python daemon** that:
-
-1. Reads touch coordinates via SPI (with software CS)
-2. Creates a virtual input device via uinput
-3. Emits standard evdev touch events
-
-The Kotlin/Native app then reads these events via the standard evdev interface.
-
-### Architecture
-
-```
-┌─────────────────────┐
-│   XPT2046 Touch     │
-│   Controller        │
-└─────────┬───────────┘
-          │ SPI (Mode 0)
-          │ Software CS on GPIO 74
-          ▼
-┌─────────────────────┐
-│  Python Daemon      │
-│  xpt2046_touch.py   │
-│  - Reads SPI        │
-│  - Creates uinput   │
-└─────────┬───────────┘
-          │ /dev/input/event0
-          ▼
-┌─────────────────────┐
-│  Kotlin/Native App  │
-│  TouchInput.kt      │
-│  - Reads evdev      │
-│  - Sends to Compose │
-└─────────────────────┘
-```
-
-## Setup Instructions
-
-### 1. Enable SPI1 (one-time setup)
-
-```bash
-# Check if SPI is available
-ls /dev/spidev*
-
-# If not, add overlay to /boot/armbianEnv.txt:
-# overlays=spi1-enable
-
-# Reboot
-sudo reboot
-```
-
-### 2. Set Up GPIO for Software Chip Select
-
-```bash
-# Export GPIO 74 (PC10 = pin 26)
 echo 74 | sudo tee /sys/class/gpio/export
-
-# Set as output
 echo out | sudo tee /sys/class/gpio/gpio74/direction
-
-# Set high (CS inactive)
-echo 1 | sudo tee /sys/class/gpio/gpio74/value
+echo 1 | sudo tee /sys/class/gpio/gpio74/value   # CS inactive
 ```
 
-To make this persistent, add to `/etc/rc.local` or create a systemd service.
-
-### 3. Install Python Dependencies
+#### 3. Dependencies and daemon
 
 ```bash
 sudo apt install python3-spidev python3-evdev
 ```
 
-### 4. Create the Touch Daemon
-
-Save this as `~/xpt2046_touch.py`:
+Save the daemon as `~/xpt2046_touch.py`:
 
 ```python
 #!/usr/bin/env python3
@@ -325,73 +206,35 @@ if __name__ == "__main__":
     main()
 ```
 
-### 5. Set Permissions
+#### 4. Permissions, start, run
 
 ```bash
-# Allow uinput access
 sudo chmod 666 /dev/uinput
-
-# Allow input device access (after daemon creates it)
-sudo chmod 666 /dev/input/event0
-```
-
-### 6. Start the Daemon
-
-```bash
-# Run in foreground (for testing)
-python3 ~/xpt2046_touch.py
-
-# Run in background
+python3 ~/xpt2046_touch.py   # foreground, for testing
 nohup python3 -u ~/xpt2046_touch.py > /tmp/xpt2046.log 2>&1 &
-```
-
-### 7. Run the Bitchat App
-
-```bash
+sudo chmod 666 /dev/input/event0   # after the daemon creates it
 sudo ./bitchat-embedded.kexe
 ```
 
-The app will detect the touch device at `/dev/input/event0` and respond to touch input.
+The app detects the touch device at `/dev/input/event0`.
 
-## Calibration
+### Calibration
 
-The X_MIN, X_MAX, Y_MIN, Y_MAX values in the daemon may need adjustment for your specific display. To calibrate:
+Adjust `X_MIN`, `X_MAX`, `Y_MIN`, `Y_MAX` in the daemon per display: run it with debug output, touch the four corners, note the raw X/Y values and update the MIN/MAX values. Typical raw ranges (12-bit ADC, noisy edges): X 200-3800, Y 200-3800, Z (pressure) 100-2500 touching and 0-50 not touching.
 
-1. Run the daemon with debug output
-2. Touch the four corners of the screen
-3. Note the raw X/Y values
-4. Update the MIN/MAX values accordingly
+### Troubleshooting
 
-Typical raw value ranges for XPT2046:
-- X: 200-3800 (12-bit ADC, but edges are noisy)
-- Y: 200-3800
-- Z (pressure): 100-2500 when touching, 0-50 when not touching
+| Symptom | Check |
+|---------|-------|
+| No `/dev/spidev1.0` | SPI overlay enabled in `/boot/armbianEnv.txt`; reboot after changes |
+| Touch not detected (all zeros) | GPIO 74 set up as output; SPI wiring (CLK, MOSI, MISO); try SPI modes 0, 1, 2, 3 |
+| Coordinates wrong | Swap `X_MIN`/`X_MAX` or `Y_MIN`/`Y_MAX` to flip an axis; adjust calibration values |
+| App does not see touch device | Daemon running (`ps aux \| grep xpt2046`); device exists (`ls -la /dev/input/event*`); permissions on `/dev/input/event0` |
 
-## Troubleshooting
+## Orange Pi Zero 3 GPIO reference
 
-### No /dev/spidev1.0
-- Check that SPI overlay is enabled in `/boot/armbianEnv.txt`
-- Reboot after changes
+The Orange Pi Zero 3 has a 26-pin header (not 40-pin like Raspberry Pi). Key pins for SPI1:
 
-### Touch not detected (all zeros)
-- Verify GPIO 74 is set up as output
-- Check SPI wiring (CLK, MOSI, MISO)
-- Try different SPI modes (0, 1, 2, 3)
-
-### Touch detected but coordinates wrong
-- Swap X_MIN/X_MAX or Y_MIN/Y_MAX to flip axis
-- Adjust calibration values
-
-### App doesn't see touch device
-- Ensure daemon is running: `ps aux | grep xpt2046`
-- Check device exists: `ls -la /dev/input/event*`
-- Check permissions on `/dev/input/event0`
-
-## Orange Pi Zero 3 GPIO Reference
-
-The Orange Pi Zero 3 has a 26-pin header (not 40-pin like Raspberry Pi).
-
-Key pins for SPI1:
 | Pin | Function | GPIO |
 |-----|----------|------|
 | 19  | SPI1_MOSI | PH7 / GPIO 231 |
@@ -400,8 +243,7 @@ Key pins for SPI1:
 | 24  | SPI1_CS1  | PH9 / GPIO 233 (hardware CS) |
 | 26  | GPIO      | PC10 (software CS for Elecrow) |
 
-GPIO number formula: `GPIO = (letter - 'A') * 32 + pin`
-- PC10 = (2 * 32) + 10 = 74
+GPIO number formula: `GPIO = (letter - 'A') * 32 + pin`. PC10 = (2 * 32) + 10 = 74.
 
 ## References
 

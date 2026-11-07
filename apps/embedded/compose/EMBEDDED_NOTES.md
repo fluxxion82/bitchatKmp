@@ -2,7 +2,7 @@
 
 This document covers the setup required to run Compose Multiplatform on embedded Linux ARM64 (Orange Pi Zero 3), including resource loading, rendering architecture, and known issues.
 
-> For a consolidated guide to all forked libraries (Compose, Koin, etc.), see [FORKED_LIBRARIES.md](../../../docs/FORKED_LIBRARIES.md). Skiko is no longer forked — upstream `skiko-linuxarm64:0.150.1` is used. Its bundled Skia has been EGL-only since 0.9.47, so `DirectContext.makeGL()` is the EGL path.
+> The forks are listed in the root README's [Forks section](../../../README.md#forks). Skiko is no longer forked: upstream `skiko-linuxarm64:0.150.1` is used. Its bundled Skia has been EGL-only since 0.9.47, so `DirectContext.makeGL()` is the EGL path.
 
 ## Overview
 
@@ -22,12 +22,8 @@ Compose Resources (`stringResource()`, images, etc.) failed at runtime with:
 MissingResourceException: Missing resource with path: composeResources/.../strings.commonMain.cvr
 ```
 
-**Root cause**: The `LinuxArm64ResourceReader` only looked for resources:
-1. At absolute paths
-2. Via `COMPOSE_RESOURCES_PATH` environment variable
-3. Relative to current working directory
-
-It **didn't look relative to the executable**, which is how deployed native apps work.
+**Root cause**: The `LinuxArm64ResourceReader` only looked for resources at absolute paths, via the `COMPOSE_RESOURCES_PATH` environment variable, and relative to the current working directory.
+It did not look relative to the executable, which is how deployed native apps work.
 
 ### The Solution (Two Parts)
 
@@ -35,44 +31,9 @@ It **didn't look relative to the executable**, which is how deployed native apps
 
 **File** (in the fork checkout beside this repository): `../forks/compose-multiplatform/components/resources/library/src/linuxArm64Main/kotlin/org/jetbrains/compose/resources/ResourceReader.linuxArm64.kt`
 
-Added executable-relative path resolution using `/proc/self/exe`:
-
-```kotlin
-// Directory containing the executable, resolved via /proc/self/exe
-private val executableDir: String by lazy {
-    memScoped {
-        val buffer = allocArray<ByteVar>(PATH_MAX)
-        val len = readlink("/proc/self/exe", buffer, PATH_MAX.toULong())
-        if (len > 0) {
-            // readlink doesn't null-terminate, so extract only valid bytes
-            val bytes = ByteArray(len.toInt()) { i -> buffer[i] }
-            val exePath = bytes.decodeToString()
-            exePath.substringBeforeLast('/')
-        } else {
-            ""
-        }
-    }
-}
-
-private fun resolveResourcePath(path: String): String {
-    if (path.startsWith("/")) return path
-
-    if (resourceBasePath.isNotEmpty()) {
-        return "$resourceBasePath/$path"
-    }
-
-    // Try paths relative to executable
-    if (executableDir.isNotEmpty()) {
-        val candidates = listOf(
-            "$executableDir/compose-resources/$path",
-            "$executableDir/$path"
-        )
-        candidates.firstOrNull { fileExists(it) }?.let { return it }
-    }
-
-    return path
-}
-```
+The reader resolves the executable's directory through `/proc/self/exe`.
+For a relative path it tries `$executableDir/compose-resources/$path`, then `$executableDir/$path`, and uses the first file that exists.
+`COMPOSE_RESOURCES_PATH` still overrides this, and absolute paths are returned unchanged.
 
 **Key detail**: `readlink()` doesn't null-terminate, so we must manually extract only the valid bytes.
 
@@ -80,31 +41,11 @@ private fun resolveResourcePath(path: String): String {
 
 **File** (in the fork checkout beside this repository): `../forks/compose-multiplatform/gradle-plugins/compose/src/main/kotlin/org/jetbrains/compose/resources/LinuxResources.kt`
 
-Created a Gradle task (similar to iOS) that copies resources next to the executable:
-
-```kotlin
-internal fun Project.configureSyncLinuxComposeResources(
-    kotlinExtension: KotlinMultiplatformExtension
-) {
-    kotlinExtension.targets.withType(KotlinNativeTarget::class.java).all { nativeTarget ->
-        if (nativeTarget.konanTarget.family == Family.LINUX) {
-            nativeTarget.binaries.withType(Executable::class.java).all { executable ->
-                val syncTask = tasks.register<Copy>("syncComposeResourcesFor${executable.name}") {
-                    from(executableResources)
-                    into(executable.outputDirectory.resolve("compose-resources"))
-                }
-                executable.linkTaskProvider.dependsOn(syncTask)
-            }
-        }
-    }
-}
-```
-
-Wired into `ComposeResources.kt`:
-```kotlin
-configureSyncIosComposeResources(kotlinExtension)
-configureSyncLinuxComposeResources(kotlinExtension)  // Added
-```
+This is a new file, modelled on the iOS sync.
+`configureSyncLinuxComposeResources(kotlinExtension)` registers a Gradle `Copy` task `syncComposeResourcesFor<executable>` for every `Family.LINUX` native executable.
+The task copies the executable's resources into `<executable output dir>/compose-resources`, and the link task depends on it.
+`ComposeResources.kt` calls it right after `configureSyncIosComposeResources(kotlinExtension)`.
+`apps/embedded/compose/build.gradle.kts` applies the `jetbrains-compose` plugin so the sync runs for this app.
 
 ### Deployment
 
@@ -132,8 +73,6 @@ cd /path/to/bitchatKmp
     --no-build-cache --refresh-dependencies
 ```
 
----
-
 ## Compose Layout Race Conditions
 
 ### Problem 1: animateScrollToItem During Layout
@@ -144,7 +83,8 @@ IllegalArgumentException: performMeasureAndLayout called during measure layout
 
 **Cause**: `LaunchedEffect` calling `listState.animateScrollToItem()` during the initial layout phase.
 
-**Fix**: Add `yield()` before scroll operations to let layout complete:
+**Fix**: Add `yield()` before scroll operations to let layout complete.
+This is done before the `animateScrollToItem()` calls in `presentation/design/.../MessagesList.kt`:
 
 ```kotlin
 LaunchedEffect(messages.size) {
@@ -160,8 +100,6 @@ LaunchedEffect(messages.size) {
 A render loop that calls `scene.render()` while a coroutine on another thread is performing layout fails the same
 way. An earlier version of the app wrapped the render in a try/catch and dropped the frame. That workaround is gone:
 Compose work and rendering now run on one thread (next section), so the race cannot occur.
-
----
 
 ## Event-Driven Rendering
 
@@ -186,36 +124,3 @@ version ran a continuous ~30 FPS loop with an empty `invalidate` callback; that 
 
 One consequence: with no timeout on `select()`, queued Compose tasks run only when an input or page-flip event wakes
 the loop. The re-queued flip is what keeps those wake-ups coming at the display's refresh rate while the UI is idle.
-
-### Related implementations
-
-- **Jake Wharton's mosaic**: Terminal UI with Compose - uses `CoroutineScope` and `launch` for rendering
-- **Compose for Desktop**: `ComposeWindow` uses Swing's EDT and `revalidate()` pattern
-- **Retired Skiko EGL fork**: this project used it before upstream `skiko-linuxarm64` shipped EGL-only Skia in 0.9.47 (kept here for history only)
-
----
-
-## Required Changes Summary
-
-### In compose-multiplatform fork:
-
-1. `components/resources/library/src/linuxArm64Main/.../ResourceReader.linuxArm64.kt`
-   - Added `/proc/self/exe` resolution
-   - Added `compose-resources/` path fallback
-
-2. `gradle-plugins/compose/src/main/kotlin/.../LinuxResources.kt` (new file)
-   - Resource sync task for Linux native executables
-
-3. `gradle-plugins/compose/src/main/kotlin/.../ComposeResources.kt`
-   - Added `configureSyncLinuxComposeResources()` call
-
-### In bitchatKmp:
-
-1. `apps/embedded/compose/build.gradle.kts`
-   - Added `jetbrains-compose` plugin for resource syncing
-
-2. `presentation/design/.../MessagesList.kt`
-   - Added `yield()` before `animateScrollToItem()` calls
-
-3. `apps/embedded/.../Main.kt`, `PageFlip.kt`, `State.kt`, `FlushCoroutineDispatcher.kt`
-   - Event-driven render loop on a single thread (replaced the earlier try-catch around `scene.render()`)

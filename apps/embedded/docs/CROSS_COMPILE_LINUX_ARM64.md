@@ -1,92 +1,56 @@
 # Cross-Compiling Native Libraries for linuxArm64
 
-This document covers the process of cross-compiling native C libraries (libsodium, secp256k1, noise-c) for the linuxArm64 target, enabling full native crypto support in the embedded app.
-
-## Overview
-
-The embedded apps (`apps/embedded/compose` and `apps/embedded/tui`) target linuxArm64 for deployment on Raspberry Pi and similar ARM64 Linux devices. The crypto and noise modules require native C libraries that must be cross-compiled from macOS.
+Cross-compiles the native C libraries (libsodium, secp256k1, noise-c, GattLib) for the linuxArm64 target of the embedded apps (`apps/embedded/compose` and `apps/embedded/tui`). The libraries are built on macOS inside Docker.
 
 ## Prerequisites
 
-- Docker Desktop installed and running
-- On Apple Silicon Macs, Docker will use QEMU emulation for x86_64 containers
+- Docker Desktop installed and running.
+- On Apple Silicon Macs, Docker uses QEMU emulation for x86_64 containers.
 
 ## Quick Start
 
-Run the master build script:
-
 ```bash
 ./scripts/build-native-linux-arm64.sh
-```
-
-This builds:
-1. Docker cross-compilation image
-2. libsodium (cryptographic primitives)
-3. secp256k1 (elliptic curve crypto for Bitcoin/Nostr)
-4. noise-c (Noise Protocol implementation)
-5. GattLib (BLE GATT client library for BlueZ)
-
-Then build the embedded app:
-
-```bash
 ./gradlew -Pembedded.enabled=true :apps:embedded:compose:linkDebugExecutableLinuxArm64
 ```
 
-## Docker Image Details
+App output: `apps/embedded/compose/build/bin/linuxArm64/debugExecutable/bitchat-embedded.kexe`.
 
-### Why linux/amd64 Platform?
+The master script builds the Docker image, then libsodium, secp256k1, noise-c and GattLib. `scripts/build-all-linux.sh` wraps the same build.
 
-The cross-compiler (`gcc-aarch64-linux-gnu`) is an **x86_64 binary**. On Apple Silicon Macs, this means:
+## Docker Image
 
-- The Docker container must run as `linux/amd64`
-- Docker uses QEMU to emulate x86_64
-- All docker commands require `--platform linux/amd64`
+### Why linux/amd64
+The cross-compiler (`gcc-aarch64-linux-gnu`) is an x86_64 binary, so on Apple Silicon the container runs as `linux/amd64` under QEMU. Every docker command needs `--platform linux/amd64`. Without it: `qemu-x86_64: Could not open '/lib64/ld-linux-x86-64.so.2'`.
 
-Without this flag, you'll see errors like:
-```
-qemu-x86_64: Could not open '/lib64/ld-linux-x86-64.so.2'
-```
-
-### Build the Docker Image Manually
-
+### Build and Rebuild
 ```bash
 docker build --platform linux/amd64 \
     -t bitchat-linux-arm64-cross \
     -f docker/Dockerfile.linux-arm64-cross .
-```
 
-### Rebuild Docker Image After Dockerfile Changes
-
-If you modify `docker/Dockerfile.linux-arm64-cross`, you need to force a rebuild:
-
-```bash
-# Remove the cached image
+# After editing the Dockerfile: remove the cached image (the build script recreates it) ...
 docker rmi bitchat-linux-arm64-cross
-
-# Rebuild (the build script will recreate it automatically)
 ./scripts/build-native-linux-arm64.sh
-```
 
-Alternatively, force rebuild without removing first:
-
-```bash
+# ... or force a rebuild
 docker build --platform linux/amd64 --no-cache \
     -t bitchat-linux-arm64-cross \
     -f docker/Dockerfile.linux-arm64-cross .
 ```
 
-### Docker Image Contents
+### Contents
+| Item | Detail |
+|------|--------|
+| Base | Ubuntu 20.04 |
+| CMake | 3.28.3 (required for GattLib, the Ubuntu 20.04 default is too old) |
+| Cross-compiler | `gcc-aarch64-linux-gnu`, with the `aarch64-linux-gnu-` prefix (`aarch64-linux-gnu-gcc`, `aarch64-linux-gnu-ar`, `aarch64-linux-gnu-ranlib`, ...) |
+| Build tools | autoconf, automake, libtool, make, pkg-config |
+| Parser generators | bison, flex (required by noise-c's `tools/protoc`) |
+| ARM64 libraries (multiarch) | focal's `libglib2.0-dev:arm64`, `libdbus-1-dev:arm64`, `libbluetooth-dev:arm64` (headers and libraries, for linking) |
 
-- Base: Ubuntu 20.04
-- CMake: 3.28.3 (required for GattLib, Ubuntu 20.04 default is too old)
-- Cross-compiler: `gcc-aarch64-linux-gnu` (Ubuntu's native cross-compiler package)
-- Build tools: autoconf, automake, libtool, make, pkg-config
-- Parser generators: bison, flex (required for noise-c's protoc tool)
-- ARM64 libraries via multiarch: GLib, D-Bus, BlueZ (for linking)
-
-### Multiarch Setup
-
-The Docker image uses Ubuntu's multiarch support to provide real ARM64 libraries:
+### Multiarch
+Ubuntu multiarch supplies real ARM64 libraries beside the x86_64 ones:
 
 ```dockerfile
 # Enable ARM64 architecture
@@ -97,93 +61,53 @@ dpkg --add-architecture arm64
 apt-get install libglib2.0-dev:arm64 libdbus-1-dev:arm64 libbluetooth-dev:arm64
 ```
 
-This provides:
-- Real ARM64 `.a` and `.so` files in `/usr/lib/aarch64-linux-gnu/`
-- Headers compatible with the target platform
-- Proper linking during cross-compilation
-
-The toolchain provides cross-compilers with the `aarch64-linux-gnu-` prefix:
-- `aarch64-linux-gnu-gcc`
-- `aarch64-linux-gnu-ar`
-- `aarch64-linux-gnu-ranlib`
-- etc.
+ARM64 `.a` and `.so` files are in `/usr/lib/aarch64-linux-gnu/`; headers are extracted into `/opt/arm64-sysroot/usr/include/`.
 
 ## Building Individual Libraries
 
-### libsodium
+Each script runs inside the image. Run from the repository root.
+
+| Library | Script | Output |
+|---------|--------|--------|
+| libsodium | `data/crypto/native/build-libsodium-linux-arm64.sh` | `data/crypto/native/libsodium/build/linux-arm64/lib/libsodium.a` |
+| secp256k1 | `data/crypto/native/build-secp256k1-linux-arm64.sh` | `data/crypto/native/secp256k1/build/linux-arm64/lib/libsecp256k1.a` |
+| noise-c | `data/noise/native/build-linux-arm64.sh` | `data/noise/native/noise-c/build/linux-arm64/lib/libnoiseprotocol.a`, `libnoisekeys.a`, `libnoiseprotobufs.a` (same directory) |
+| GattLib | `data/remote/transport/bluetooth/native/build-gattlib-linux-arm64.sh` | `data/remote/transport/bluetooth/native/gattlib/build/linux-arm64/install/lib/libgattlib.a` |
 
 ```bash
+# libsodium
 docker run --platform linux/amd64 --rm \
     -v "$(pwd)/data/crypto/native:/build" \
     bitchat-linux-arm64-cross \
     bash /build/build-libsodium-linux-arm64.sh
-```
 
-**Output:** `data/crypto/native/libsodium/build/linux-arm64/lib/libsodium.a`
-
-The script:
-- Downloads libsodium 1.0.20 if not present
-- Configures with `--host=aarch64-linux-gnu`
-- Builds static library only (`--disable-shared --enable-static`)
-
-### secp256k1
-
-```bash
+# secp256k1
 docker run --platform linux/amd64 --rm \
     -v "$(pwd)/data/crypto/native:/build" \
     bitchat-linux-arm64-cross \
     bash /build/build-secp256k1-linux-arm64.sh
-```
 
-**Output:** `data/crypto/native/secp256k1/build/linux-arm64/lib/libsecp256k1.a`
-
-Enabled modules:
-- `--enable-module-recovery` (ECDSA recovery)
-- `--enable-module-ecdh` (Diffie-Hellman)
-- `--enable-module-schnorrsig` (Schnorr signatures for Nostr)
-- `--enable-module-extrakeys` (x-only pubkeys)
-
-### noise-c
-
-```bash
+# noise-c (mounts /crypto too: noise-c is configured to use libsodium)
 docker run --platform linux/amd64 --rm \
     -v "$(pwd)/data/noise/native:/build" \
     -v "$(pwd)/data/crypto/native:/crypto" \
     bitchat-linux-arm64-cross \
     bash /build/build-linux-arm64.sh
-```
 
-**Output:**
-- `data/noise/native/noise-c/build/linux-arm64/lib/libnoiseprotocol.a`
-- `data/noise/native/noise-c/build/linux-arm64/lib/libnoisekeys.a`
-- `data/noise/native/noise-c/build/linux-arm64/lib/libnoiseprotobufs.a`
-
-**Important:** The noise-c build mounts **both** `/build` (noise) and `/crypto` (libsodium) directories because noise-c is configured to use libsodium for its crypto operations.
-
-### GattLib
-
-```bash
+# GattLib (git submodule: git submodule update --init data/remote/transport/bluetooth/native/gattlib)
 docker run --platform linux/amd64 --rm \
     -v "$(pwd)/data/remote/transport/bluetooth/native:/build" \
     bitchat-linux-arm64-cross \
     bash /build/build-gattlib-linux-arm64.sh
 ```
 
-**Output:** `data/remote/transport/bluetooth/native/gattlib/build/linux-arm64/install/lib/libgattlib.a`
-
-GattLib is a BLE GATT client library that uses BlueZ's D-Bus backend. It provides:
-- BLE adapter scanning
-- GATT service/characteristic discovery
-- Read/write characteristic operations
-- Notification subscriptions
-
-The build requires ARM64 GLib, D-Bus, and BlueZ libraries, which are provided by the Docker image's multiarch setup.
+- libsodium: builds the submodule at `data/crypto/native/libsodium`, configures with `--host=aarch64-linux-gnu`, builds static only (`--disable-shared --enable-static`).
+- secp256k1 modules: `--enable-module-recovery` (ECDSA recovery), `--enable-module-ecdh` (Diffie-Hellman), `--enable-module-schnorrsig` (Schnorr signatures for Nostr), `--enable-module-extrakeys` (x-only pubkeys).
+- GattLib: BLE GATT client over BlueZ's D-Bus backend (scanning, service/characteristic discovery, read/write, notifications). It needs the ARM64 GLib, D-Bus and BlueZ libraries from the multiarch setup.
 
 ## Why noise-c Uses libsodium
 
-### The Problem: Symbol Collision
-
-When linking the embedded app, we encountered a duplicate symbol error:
+Linking the embedded app failed with a duplicate symbol:
 
 ```
 ld.lld: error: duplicate symbol: poly1305_init
@@ -191,14 +115,9 @@ ld.lld: error: duplicate symbol: poly1305_init
 >>> defined at poly1305-donna.c in libnoiseprotocol.a
 ```
 
-This happened because:
-1. Kotlin/Native includes OpenSSL's `libcrypto.a` which has its own Poly1305 implementation
-2. noise-c's default build includes a built-in Poly1305 implementation (`poly1305-donna.c`)
-3. When linking, the linker found the same symbol defined in both libraries
-
-### The Solution: Use libsodium Backend
-
-noise-c supports external crypto backends via configure options:
+- Kotlin/Native includes OpenSSL's `libcrypto.a`, which has its own Poly1305.
+- noise-c's default build includes its own Poly1305 (`poly1305-donna.c`).
+- Fix: build noise-c with the libsodium backend.
 
 ```bash
 ./configure --with-libsodium --without-openssl \
@@ -206,40 +125,24 @@ noise-c supports external crypto backends via configure options:
     libsodium_LIBS="-L/crypto/libsodium/build/linux-arm64/lib -lsodium"
 ```
 
-This tells noise-c to:
-- Use libsodium for crypto operations (Poly1305, ChaCha20, etc.)
-- Skip building its internal crypto implementations
-- Define `USE_LIBSODIUM=1` during compilation
+noise-c then uses libsodium for Poly1305, ChaCha20 and the rest, skips its internal crypto and defines `USE_LIBSODIUM=1`.
 
-**Result:** The `libnoiseprotocol.a` library shrinks from ~359KB to ~243KB because it no longer contains redundant crypto code.
-
-### Benefits
-
-1. **No symbol collisions** - noise-c uses libsodium's implementations
-2. **Smaller binary** - no duplicate crypto code
-3. **Consistent crypto** - both crypto and noise modules use the same underlying library
-4. **Better tested** - libsodium is a widely-used, audited library
+Result: no collisions, `libnoiseprotocol.a` shrinks from ~359KB to ~243KB, and the crypto and noise modules share one library.
 
 ## Gradle Configuration
 
-### Cinterop Setup
+The `.def` files give the paths for linuxArm64.
 
-The `.def` files specify paths for each platform. For linuxArm64:
-
-**libsodium.def:**
 ```
+# libsodium.def
 linkerOpts.linux_arm64 = -L/path/to/libsodium/build/linux-arm64/lib -lsodium
 compilerOpts.linux_arm64 = -I/path/to/libsodium/build/linux-arm64/include
-```
 
-**noise.def:**
-```
+# noise.def
 linkerOpts.linux_arm64 = -L/path/to/noise-c/build/linux-arm64/lib -lnoiseprotocol -lnoisekeys -lnoiseprotobufs
 ```
 
-### build.gradle.kts
-
-The `data/crypto/build.gradle.kts` and `data/noise/build.gradle.kts` configure cinterop for linuxArm64:
+`data/crypto/build.gradle.kts` and `data/noise/build.gradle.kts` configure cinterop:
 
 ```kotlin
 linuxArm64 {
@@ -256,14 +159,10 @@ linuxArm64 {
 }
 ```
 
-## Kotlin Implementation Notes
-
 ### crypto_pwhash String Parameter
-
-The libsodium cinterop binding for `crypto_pwhash` expects the password as a Kotlin `String?` directly, not as a `CPointer<ByteVar>`:
+The libsodium cinterop binding maps `const char *` to a Kotlin `String?`, so `crypto_pwhash` takes the password as a `String`, not a `CPointer<ByteVar>`:
 
 ```kotlin
-// Correct - pass password string directly
 crypto_pwhash(
     out, outlen,
     password,           // String, not CPointer
@@ -272,69 +171,21 @@ crypto_pwhash(
 )
 ```
 
-This is because the cinterop generator maps `const char *` parameters to Kotlin String for convenience.
-
 ## Troubleshooting
 
-### Docker Build Fails with QEMU Error
+- noise-c `ylwrap: line 174: yacc: command not found`: the image must include `bison` and `flex`.
+- Gradle cinterop `error: cannot find -lnoiseprotocol`: run `./scripts/build-native-linux-arm64.sh` first.
 
-```
-qemu-x86_64: Could not open '/lib64/ld-linux-x86-64.so.2'
-```
+## Deploying
 
-**Fix:** Add `--platform linux/amd64` to all docker commands.
-
-### noise-c Build Fails with "yacc: command not found"
-
-```
-ylwrap: line 174: yacc: command not found
-```
-
-**Fix:** The Docker image must include `bison` and `flex` packages. These are required by noise-c's `tools/protoc` build.
-
-### Linker Error: Duplicate Symbol poly1305_init
-
-**Fix:** Build noise-c with `--with-libsodium` to use libsodium's crypto implementations instead of the built-in ones.
-
-### Gradle cinterop Fails: Library Not Found
-
-```
-error: cannot find -lnoiseprotocol
-```
-
-**Fix:** Run the native build script first:
-```bash
-./scripts/build-native-linux-arm64.sh
-```
-
-## Output Locations
-
-After successful build:
-
-| Library | Path |
-|---------|------|
-| libsodium | `data/crypto/native/libsodium/build/linux-arm64/lib/libsodium.a` |
-| secp256k1 | `data/crypto/native/secp256k1/build/linux-arm64/lib/libsecp256k1.a` |
-| noise-c | `data/noise/native/noise-c/build/linux-arm64/lib/libnoiseprotocol.a` |
-| GattLib | `data/remote/transport/bluetooth/native/gattlib/build/linux-arm64/install/lib/libgattlib.a` |
-| Embedded app | `apps/embedded/compose/build/bin/linuxArm64/debugExecutable/bitchat-embedded.kexe` |
-
-## Deploying to Raspberry Pi
-
-```bash
-# Copy binary to Pi
-scp apps/embedded/compose/build/bin/linuxArm64/debugExecutable/bitchat-embedded.kexe pi@raspberrypi:/tmp/
-
-# Run on Pi
-ssh pi@raspberrypi 'chmod +x /tmp/bitchat-embedded.kexe && /tmp/bitchat-embedded.kexe'
-```
+`scripts/deploy-pi.sh` (see [the embedded README](../README.md)) stages a release with `compose-resources/` beside the kexe and restarts `bitchat.service`. A kexe copied on its own fails to start with `MissingResourceException`; for a hand run use `~/bitchat-embedded.kexe` from the current release, with the unit stopped.
 
 ## References
 
 - Docker pattern based on: `skiko/docker/linux-amd64/Dockerfile` in
   [JetBrains/skiko](https://github.com/JetBrains/skiko) (originally read from the local
-  `forks/jake/skiko` clone, which this project no longer maintains -- see
-  [FORKED_LIBRARIES.md](../../../docs/FORKED_LIBRARIES.md))
+  `forks/jake/skiko` clone, which this project no longer maintains; Skiko is not
+  forked, see [Forks](../../../README.md#forks) in the root README)
 - Ubuntu Multiarch: https://wiki.ubuntu.com/MultiarchSpec
 - libsodium: https://github.com/jedisct1/libsodium
 - secp256k1: https://github.com/bitcoin-core/secp256k1
