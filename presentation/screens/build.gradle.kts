@@ -101,6 +101,11 @@ kotlin {
                 implementation(compose.components.resources)
             }
         }
+        val appleTest by getting {
+            dependencies {
+                implementation(libs.kotlin.test)
+            }
+        }
         if (embeddedEnabled) {
             val linuxArm64Main by getting {
                 dependencies {

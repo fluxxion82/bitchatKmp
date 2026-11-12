@@ -9,6 +9,7 @@
 #                                # + the Darwin SOCKS capture harness (rest client macosArm64Test, iosSimulatorArm64Test;
 #                                #   the simulator run needs CoreSimulatorService, so run it outside a sandbox; the DNS
 #                                #   leak cases skip loudly without /etc/resolver/bitchat-leak.test)
+#                                # + the iOS screens' simulator tests (:presentation:screens:iosSimulatorArm64Test)
 #   scripts/verify.sh embedded   # -Pembedded.enabled=true linuxArm64 debug and release links + compose resources;
 #                                #   on-device startup check after a deploy: scripts/embedded-smoke.py
 #   scripts/verify.sh tui        # -Pembedded.enabled=true :presentation:tui JVM tests + linuxArm64 compile + TUI debug
@@ -77,7 +78,8 @@ case "$MODE" in
     ;;
   ios)
     gradle :iosdi:linkDebugFrameworkIosSimulatorArm64 :iosdi:linkDebugFrameworkIosArm64 :iosdi:linkReleaseFrameworkIosArm64 \
-      :data:crypto:macosArm64Test :data:crypto:iosSimulatorArm64Test :data:remote:rest:client:macosArm64Test :data:remote:rest:client:iosSimulatorArm64Test
+      :data:crypto:macosArm64Test :data:crypto:iosSimulatorArm64Test :data:remote:rest:client:macosArm64Test :data:remote:rest:client:iosSimulatorArm64Test \
+      :presentation:screens:iosSimulatorArm64Test
     ;;
   # Release links too: the deployed binaries are release builds, and only an optimized link runs the
   # whole-program passes, so a debug-only gate would not see a release-only failure.
