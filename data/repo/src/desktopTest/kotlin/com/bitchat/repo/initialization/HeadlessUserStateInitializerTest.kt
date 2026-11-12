@@ -35,7 +35,7 @@ class HeadlessUserStateInitializerTest {
 
     @Test
     fun existingStateDoesNotWriteOrEmitAnEvent() = runTest {
-        val existingState = UserState.Active(ActiveState.Settings)
+        val existingState = UserState.Active(ActiveState.LocationNotes())
         coEvery { users.getUserState() } returns existingState
 
         HeadlessUserStateInitializer(users, events).initialize()

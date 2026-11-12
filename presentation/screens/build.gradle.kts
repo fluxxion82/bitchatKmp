@@ -80,6 +80,15 @@ kotlin {
                 implementation(libs.kotlinx.coroutines.test)
             }
         }
+        val desktopTest by getting {
+            dependencies {
+                implementation(libs.kotlin.test)
+                implementation(libs.kotlin.test.junit)
+
+                @OptIn(org.jetbrains.compose.ExperimentalComposeLibrary::class)
+                implementation(compose.uiTest)
+            }
+        }
         val desktopMain by getting {
             dependencies {
                 implementation(compose.preview)

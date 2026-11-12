@@ -1,6 +1,7 @@
 package com.bitchat.viewmodel.di
 
 import com.bitchat.viewmodel.battery.BatteryOptimizationViewModel
+import com.bitchat.viewmodel.bluetooth.BluetoothDisabledViewModel
 import com.bitchat.viewmodel.chat.ChatViewModel
 import com.bitchat.viewmodel.chat.DmViewModel
 import com.bitchat.viewmodel.location.LocationChannelsViewModel
@@ -58,6 +59,10 @@ val viewModelModule = module {
             params[0],
             saveUserStateAction = get(),
         )
+    }
+
+    viewModel {
+        BluetoothDisabledViewModel(saveUserStateAction = get())
     }
 
     viewModel {

@@ -53,7 +53,7 @@ class LoRaSavedConfigTest {
             every { getTxPower() } returns LoRaTxPower.LOW
             every { getBandwidth() } returns LoRaBandwidth.KHZ_500
         }
-        val users = mockk<UserRepository> { coEvery { getUserState() } returns UserState.Active(ActiveState.Settings) }
+        val users = mockk<UserRepository> { coEvery { getUserState() } returns UserState.Active(ActiveState.LocationNotes()) }
         val mesh = mockk<BluetoothMeshService> { every { myPeerID } returns "0123456789abcdef" }
         val events = mockk<UserEventBus> { every { events() } returns emptyFlow() }
         LoRaAppInitializer(manager, users, preferences, events, mesh, backgroundScope).initialize()

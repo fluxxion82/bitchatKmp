@@ -139,9 +139,8 @@ class LocalUserPreferences(
                         UserState.Active(ActiveState.Chat(channel, previousChannel))
                     }
 
-                    LOCATIONS -> UserState.Active(ActiveState.Locations)
-
-                    SETTINGS -> UserState.Active(ActiveState.Settings)
+                    // Older builds saved these two sheets as the state.
+                    LOCATIONS, SETTINGS -> UserState.Active(ActiveState.Chat(Channel.Mesh))
 
                     LOCATION_NOTES -> {
                         val previousChannelString = settings.getStringOrNull(PREVIOUS_CHANNEL_KEY)
@@ -187,14 +186,6 @@ class LocalUserPreferences(
                         settings[ACTIVE_STATE_KEY] = CHAT
                         settings[STATE_ID_KEY] = serializeChannel(loggedInState.channel)
                         settings[PREVIOUS_CHANNEL_KEY] = serializeChannel(loggedInState.previousChannel)
-                    }
-
-                    ActiveState.Locations -> {
-                        settings[ACTIVE_STATE_KEY] = LOCATIONS
-                    }
-
-                    ActiveState.Settings -> {
-                        settings[ACTIVE_STATE_KEY] = SETTINGS
                     }
 
                     is ActiveState.LocationNotes -> {

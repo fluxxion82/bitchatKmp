@@ -128,7 +128,7 @@ class ChatRepoPrivateMessageSizeTest {
         val preferences = emptyUserPreferences().also {
             every { it.getUserState() } returnsMany listOf(
                 UserState.Active(ActiveState.Chat(Channel.MeshDM(FRIEND))),
-                UserState.Active(ActiveState.Settings),
+                UserState.Active(ActiveState.LocationNotes()),
             )
         }
         withRepo(preferences) { repo, mesh, _ ->

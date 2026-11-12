@@ -48,8 +48,6 @@ class SaveUserStateAction(
             }
 
             UserStateAction.HandledOptimizations -> UserState.Active(ActiveState.Chat(Channel.Mesh))
-            UserStateAction.Locations -> UserState.Active(ActiveState.Locations)
-            UserStateAction.Settings -> UserState.Active(ActiveState.Settings)
             is UserStateAction.LocationNotes -> {
                 UserState.Active(
                     ActiveState.LocationNotes(

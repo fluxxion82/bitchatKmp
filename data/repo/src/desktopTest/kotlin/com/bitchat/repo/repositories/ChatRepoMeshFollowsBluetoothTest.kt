@@ -37,7 +37,7 @@ class ChatRepoMeshFollowsBluetoothTest {
             UserEvent.FavoriteStatusChanged("peer"),
             UserEvent.FavoritesCleared,
         )) {
-            withRepo(UserState.Active(ActiveState.Settings)) {
+            withRepo(UserState.Active(ActiveState.LocationNotes())) {
                 assertEquals(listOf("start"), calls, "at start, before $event")
 
                 userEventBus.update(event)
@@ -59,7 +59,7 @@ class ChatRepoMeshFollowsBluetoothTest {
             withRepo(userState = null) {
                 assertEquals(listOf("stop"), calls, "at start, before $event")
 
-                userState = UserState.Active(ActiveState.Settings)
+                userState = UserState.Active(ActiveState.LocationNotes())
                 userEventBus.update(event)
                 assertEquals(listOf("stop", "start"), calls, "after $event")
             }

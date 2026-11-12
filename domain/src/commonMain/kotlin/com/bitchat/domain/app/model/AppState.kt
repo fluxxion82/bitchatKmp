@@ -16,8 +16,6 @@ sealed interface ActiveState {
         val previousChannel: Channel? = null
     ) : ActiveState
 
-    data object Locations : ActiveState
-    data object Settings : ActiveState
     data class LocationNotes(
         val previousChannel: Channel? = null
     ) : ActiveState

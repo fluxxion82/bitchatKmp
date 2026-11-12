@@ -34,8 +34,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import androidx.navigation.NavController
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
+import androidx.navigation.NavOptionsBuilder
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -57,6 +59,7 @@ import com.bitchat.screens.permissions.PermissionsErrorScreen
 import com.bitchat.screens.permissions.PermissionsScreen
 import com.bitchat.screens.settings.SettingsScreen
 import com.bitchat.viewmodel.battery.BatteryOptimizationViewModel
+import com.bitchat.viewmodel.bluetooth.BluetoothDisabledViewModel
 import com.bitchat.viewmodel.chat.ChatViewModel
 import com.bitchat.viewmodel.chat.DmViewModel
 import com.bitchat.viewmodel.location.LocationChannelsViewModel
@@ -69,6 +72,7 @@ import com.bitchat.viewmodel.navigation.Chat
 import com.bitchat.viewmodel.navigation.LocationNotes
 import com.bitchat.viewmodel.navigation.LocationServicesDisabled
 import com.bitchat.viewmodel.navigation.Locations
+import com.bitchat.viewmodel.navigation.MainNavigation
 import com.bitchat.viewmodel.navigation.OptimizationsSuggested
 import com.bitchat.viewmodel.navigation.PermissionsRequest
 import com.bitchat.viewmodel.navigation.Settings
@@ -117,29 +121,7 @@ fun BitchatGraph(mainViewModel: MainViewModel) {
 
         mainViewModel.navigation.receiveAsFlow().collect { event ->
             println("main nav event: $event")
-            when (event) {
-                Back -> navController.navigateUp()
-                is Chat -> navController.navigate(Routes.Chat(event.channel))
-                Locations -> navController.navigate(Routes.Locations)
-                is OptimizationsSuggested -> navController.navigate(Routes.BatteryOptimization.create(event.status))
-                PermissionsRequest -> navController.navigate(Routes.Permissions)
-                Settings -> navController.navigate(Routes.Settings)
-                BluetoothDisabled -> navController.navigate(Routes.BluetoothDisabled) {
-                    popUpTo(Routes.Permissions) {
-                        inclusive = true
-                    }
-                    launchSingleTop = true
-                }
-
-                LocationServicesDisabled -> navController.navigate(Routes.LocationServicesDisabled) {
-                    popUpTo(Routes.Permissions) {
-                        inclusive = true
-                    }
-                    launchSingleTop = true
-                }
-
-                LocationNotes -> navController.navigate(Routes.LocationNotes)
-            }
+            navController.follow(event)
         }
     }
 
@@ -292,6 +274,35 @@ fun BitchatGraph(mainViewModel: MainViewModel) {
     }
 }
 
+internal fun NavController.follow(event: MainNavigation) {
+    when (event) {
+        Back -> navigateUp()
+        is Chat -> navigate(Routes.Chat(event.channel)) { leaveGatePages() }
+        Locations -> navigate(Routes.Locations)
+        is OptimizationsSuggested -> navigate(Routes.BatteryOptimization.create(event.status))
+        PermissionsRequest -> navigate(Routes.Permissions)
+        Settings -> navigate(Routes.Settings)
+        BluetoothDisabled -> navigate(Routes.BluetoothDisabled) {
+            popUpTo(Routes.Permissions) {
+                inclusive = true
+            }
+            launchSingleTop = true
+        }
+
+        LocationServicesDisabled -> navigate(Routes.LocationServicesDisabled) {
+            popUpTo(Routes.Permissions) {
+                inclusive = true
+            }
+            launchSingleTop = true
+        }
+
+        LocationNotes -> navigate(Routes.LocationNotes) { leaveGatePages() }
+    }
+}
+
+// The app is let through: no gate page stays for Back to return to.
+private fun NavOptionsBuilder.leaveGatePages() = popUpTo(Routes.Welcome) { inclusive = true }
+
 @InternalCoroutinesApi
 @ExperimentalFoundationApi
 @Composable
@@ -351,7 +362,8 @@ fun NavGraphBuilder.onboardingGraph(navController: NavHostController) {
         }
 
         composable<Routes.BluetoothDisabled> {
-            BluetoothDisabledScreen(navController)
+            val viewModel: BluetoothDisabledViewModel = koinViewModel()
+            BluetoothDisabledScreen(viewModel)
         }
 
         composable<Routes.LocationServicesDisabled> {

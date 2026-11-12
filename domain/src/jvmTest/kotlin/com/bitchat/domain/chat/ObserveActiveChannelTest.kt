@@ -53,7 +53,7 @@ class ObserveActiveChannelTest {
 
     @Test
     fun `a saved state that is not a chat gives no channel`() = runTest {
-        coEvery { userRepository.getUserState() } returns UserState.Active(ActiveState.Settings)
+        coEvery { userRepository.getUserState() } returns UserState.Active(ActiveState.LocationNotes())
 
         useCase(Unit).test {
             assertEquals(ActiveChannel.None, awaitItem())

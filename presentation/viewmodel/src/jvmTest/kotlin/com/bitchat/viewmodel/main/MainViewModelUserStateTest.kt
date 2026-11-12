@@ -8,7 +8,7 @@ import com.bitchat.domain.user.ObserveUserState
 import com.bitchat.domain.user.model.FavoriteRelationship
 import com.bitchat.viewmodel.BaseViewModelTest
 import com.bitchat.viewmodel.navigation.Chat
-import com.bitchat.viewmodel.navigation.Settings
+import com.bitchat.viewmodel.navigation.LocationNotes
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,14 +30,14 @@ class MainViewModelUserStateTest : BaseViewModelTest() {
         val viewModel = buildViewModel()
         runCurrent()
 
-        userStates.emit(UserState.Active(ActiveState.Settings))
+        userStates.emit(UserState.Active(ActiveState.LocationNotes()))
         userStates.emit(UserState.Active(ActiveState.Chat(Channel.MeshDM("peer1"))))
         runCurrent()
 
         assertEquals("peer1", viewModel.headerState.value.selectedPrivatePeer)
         val taken = listOf(viewModel.navigation.receive(), viewModel.navigation.receive())
-        assertEquals(1, taken.count { it == Settings })
-        assertIs<Chat>(taken.single { it != Settings })
+        assertEquals(1, taken.count { it == LocationNotes })
+        assertIs<Chat>(taken.single { it != LocationNotes })
     }
 
     @Test

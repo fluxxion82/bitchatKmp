@@ -38,7 +38,7 @@ class LoRaAppInitializerTest {
         override suspend fun update(event: UserEvent) { events.emit(event) }
     }
     private var enabled = true
-    private var state: UserState = UserState.Active(ActiveState.Settings)
+    private var state: UserState = UserState.Active(ActiveState.LocationNotes())
     private var bandwidth = LoRaBandwidth.KHZ_125
 
     init {
@@ -61,7 +61,7 @@ class LoRaAppInitializerTest {
         state = UserState.Active(ActiveState.Chat(Channel.Mesh))
         events.emit(UserEvent.StateChanged)
         runCurrent()
-        state = UserState.Active(ActiveState.Settings)
+        state = UserState.Active(ActiveState.LocationNotes())
         events.emit(UserEvent.StateChanged)
         runCurrent()
         coVerify(exactly = 1) { transport.start(any()) }
@@ -74,7 +74,7 @@ class LoRaAppInitializerTest {
         initializer.initialize()
         runCurrent()
         enabled = false
-        state = UserState.Active(ActiveState.Settings)
+        state = UserState.Active(ActiveState.LocationNotes())
         events.emit(UserEvent.StateChanged)
         runCurrent()
         coVerify(exactly = 0) { transport.start(any()) }
@@ -105,7 +105,7 @@ class LoRaAppInitializerTest {
         initializer.initialize()
         runCurrent()
         coVerify(exactly = 0) { transport.start(any()) }
-        state = UserState.Active(ActiveState.Settings)
+        state = UserState.Active(ActiveState.LocationNotes())
         events.emit(UserEvent.StateChanged)
         runCurrent()
         coVerify(exactly = 1) { transport.start(any()) }

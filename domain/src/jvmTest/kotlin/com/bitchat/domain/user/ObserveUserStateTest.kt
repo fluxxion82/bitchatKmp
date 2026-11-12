@@ -6,6 +6,7 @@ import com.bitchat.domain.app.model.UserState
 import com.bitchat.domain.app.repository.AppRepository
 import com.bitchat.domain.base.defaultContextFacade
 import com.bitchat.domain.connectivity.repository.ConnectivityRepository
+import com.bitchat.domain.location.model.Channel
 import com.bitchat.domain.user.eventbus.InMemoryUserEventBus
 import com.bitchat.domain.user.model.AppUser
 import com.bitchat.domain.user.model.UserEvent
@@ -34,15 +35,15 @@ class ObserveUserStateTest {
         userEventBus,
     )
 
-    private val settings = UserState.Active(ActiveState.Settings)
-    private val locations = UserState.Active(ActiveState.Locations)
+    private val notes = UserState.Active(ActiveState.LocationNotes())
+    private val mesh = UserState.Active(ActiveState.Chat(Channel.Mesh))
 
     @Test
     fun `the start emits the saved state`() = runTest {
-        coEvery { userRepository.getUserState() } returns settings
+        coEvery { userRepository.getUserState() } returns notes
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -60,13 +61,13 @@ class ObserveUserStateTest {
 
     @Test
     fun `StateChanged reads the state again`() = runTest {
-        coEvery { userRepository.getUserState() } returnsMany listOf(settings, locations)
+        coEvery { userRepository.getUserState() } returnsMany listOf(notes, mesh)
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
 
             userEventBus.update(UserEvent.StateChanged)
-            assertEquals(locations, awaitItem())
+            assertEquals(mesh, awaitItem())
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -75,13 +76,13 @@ class ObserveUserStateTest {
 
     @Test
     fun `LoginChanged reads the state again`() = runTest {
-        coEvery { userRepository.getUserState() } returnsMany listOf(settings, locations)
+        coEvery { userRepository.getUserState() } returnsMany listOf(notes, mesh)
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
 
             userEventBus.update(UserEvent.LoginChanged(AppUser.ActiveAnonymous("Alice")))
-            assertEquals(locations, awaitItem())
+            assertEquals(mesh, awaitItem())
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -90,10 +91,10 @@ class ObserveUserStateTest {
 
     @Test
     fun `an unrelated event after the start does not read the state again`() = runTest {
-        coEvery { userRepository.getUserState() } returns settings
+        coEvery { userRepository.getUserState() } returns notes
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
 
             userEventBus.update(UserEvent.FavoriteStatusChanged("peer"))
             expectNoEvents()
@@ -105,11 +106,11 @@ class ObserveUserStateTest {
 
     @Test
     fun `an unrelated event in the replay slot does not read the state again at the start`() = runTest {
-        coEvery { userRepository.getUserState() } returns settings
+        coEvery { userRepository.getUserState() } returns notes
         userEventBus.update(UserEvent.NicknameUpdated)
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
@@ -118,15 +119,15 @@ class ObserveUserStateTest {
 
     @Test
     fun `two matching events give two reads even when the state is the same`() = runTest {
-        coEvery { userRepository.getUserState() } returns settings
+        coEvery { userRepository.getUserState() } returns notes
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
 
             userEventBus.update(UserEvent.StateChanged)
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
             userEventBus.update(UserEvent.StateChanged)
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
 
             cancelAndIgnoreRemainingEvents()
         }
@@ -135,12 +136,12 @@ class ObserveUserStateTest {
 
     @Test
     fun `today a StateChanged in the replay slot reads the state a second time at the start`() = runTest {
-        coEvery { userRepository.getUserState() } returns settings
+        coEvery { userRepository.getUserState() } returns notes
         userEventBus.update(UserEvent.StateChanged)
 
         useCase(Unit).test {
-            assertEquals(settings, awaitItem())
-            assertEquals(settings, awaitItem())
+            assertEquals(notes, awaitItem())
+            assertEquals(notes, awaitItem())
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }
@@ -150,15 +151,15 @@ class ObserveUserStateTest {
     @Test
     fun `a matching event published during the first read is read after it`() = runTest {
         val firstRead = CompletableDeferred<Unit>()
-        coEvery { userRepository.getUserState() } coAnswers { firstRead.await(); settings } andThen locations
+        coEvery { userRepository.getUserState() } coAnswers { firstRead.await(); notes } andThen mesh
 
         useCase(Unit).test {
             userEventBus.update(UserEvent.StateChanged)
             userEventBus.update(UserEvent.NicknameUpdated)
             firstRead.complete(Unit)
 
-            assertEquals(settings, awaitItem())
-            assertEquals(locations, awaitItem())
+            assertEquals(notes, awaitItem())
+            assertEquals(mesh, awaitItem())
             expectNoEvents()
             cancelAndIgnoreRemainingEvents()
         }

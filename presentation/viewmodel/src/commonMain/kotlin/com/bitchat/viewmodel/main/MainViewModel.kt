@@ -318,8 +318,6 @@ class MainViewModel(
                     }
 
                     is ActiveState.LocationNotes -> navigation.send(LocationNotes)
-                    ActiveState.Locations -> navigation.send(Locations)
-                    ActiveState.Settings -> navigation.send(Settings)
                 }
             }
 
@@ -398,9 +396,6 @@ class MainViewModel(
                                 UserStateAction.Chat(previous ?: BitchatChannel.Mesh)
                             )
                         }
-
-                        ActiveState.Locations -> navigation.send(Back)
-                        ActiveState.Settings -> navigation.send(Back)
                     }
                 }
             }
