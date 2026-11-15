@@ -29,7 +29,9 @@ class BlueZScanningService(
     private val discoveredDevices = mutableSetOf<String>()
     private val deviceDiscoveryTime = mutableMapOf<String, Long>()
 
-    private var isScanning = false
+    /** True from a scan's start until it is stopped, whatever BlueZ did to the session meanwhile. */
+    var isScanning = false
+        private set
 
     // gattlib keeps the scan's user_data pointer for as long as the scan is enabled and never hands
     // it back, so this is created once for the service's lifetime rather than per call to

@@ -343,4 +343,214 @@ class AdvertisementRegistrationTest {
         assertEquals(Next.AskAgain, registration.answered(noReply, now = 1_001L))
         assertEquals(Next.Registered(afterMs = 40L, late = false), registration.answered(null, now = 1_040L))
     }
+
+    private fun renewing(now: Long = 0L) =
+        AdvertisementRegistration(renewDelayMs = 1_000L, renewRetryMs = 60_000L).apply {
+            asked(0L)
+            answered(null, 1L)
+            renew(now)
+        }
+
+    @Test
+    fun renewingARegisteredAdvertisementUnregistersItAndAsksAgainAfterTheDelay() {
+        val registration = AdvertisementRegistration(renewDelayMs = 1_000L)
+        registration.asked(now = 0L)
+        registration.stopWaiting()
+        registration.answered(null, now = 1L)
+
+        assertTrue(registration.renew(now = 100_000L))
+        assertFalse(registration.isRegistered)
+        assertTrue(registration.isWaitingToRetry)
+        assertFalse(registration.retryDue(now = 100_999L))
+        assertTrue(registration.retryDue(now = 101_000L))
+        assertEquals(Next.Registered(afterMs = 1_050L, late = false), registration.answered(null, now = 101_050L))
+        assertTrue(registration.isRegistered)
+    }
+
+    @Test
+    fun renewingWhatWasNeverAskedForUnregistersNothing() {
+        assertFalse(AdvertisementRegistration().renew(now = 0L))
+    }
+
+    @Test
+    fun aRenewalThatGaveUpBeforeUnregistersAndAsksAgain() {
+        val registration = AdvertisementRegistration(renewDelayMs = 1_000L)
+        registration.asked(now = 0L)
+        registration.answered(invalidArguments, now = 1L)
+
+        assertTrue(registration.renew(now = 10_000L))
+        assertTrue(registration.retryDue(now = 11_000L))
+    }
+
+    @Test
+    fun aRenewalIsNeverGivenUpAfterFailedAnswers() {
+        val registration = renewing()
+        assertTrue(registration.retryDue(now = 1_000L))
+
+        assertEquals(Next.RetryAfter(2_000L), registration.answered(failed, now = 1_000L))
+        assertTrue(registration.retryDue(now = 3_000L))
+        assertEquals(Next.RetryAfter(10_000L), registration.answered(failed, now = 3_000L))
+        assertTrue(registration.retryDue(now = 13_000L))
+        assertEquals(Next.RetryAfter(30_000L), registration.answered(failed, now = 13_000L))
+        assertTrue(registration.retryDue(now = 43_000L))
+        assertEquals(Next.RetryAfter(60_000L), registration.answered(failed, now = 43_000L))
+        assertTrue(registration.retryDue(now = 103_000L))
+        assertEquals(Next.RetryAfter(60_000L), registration.answered(failed, now = 103_000L))
+    }
+
+    @Test
+    fun aRenewalRetriesEveryRefusalNotOnlyFailed() {
+        val registration = renewing()
+        assertTrue(registration.retryDue(now = 1_000L))
+
+        assertEquals(Next.RetryAfter(2_000L), registration.answered(notPermitted, now = 1_000L))
+        assertTrue(registration.retryDue(now = 3_000L))
+        assertEquals(Next.RetryAfter(10_000L), registration.answered(notSupported, now = 3_000L))
+    }
+
+    @Test
+    fun aRenewalWithoutAnswersAsksAgainThenWaitsInsteadOfGivingUp() {
+        val registration = AdvertisementRegistration(maxRequests = 2, renewDelayMs = 1_000L, renewRetryMs = 60_000L)
+        registration.asked(now = 0L)
+        registration.answered(null, now = 1L)
+        registration.renew(now = 0L)
+        assertTrue(registration.retryDue(now = 1_000L))
+
+        assertEquals(Next.AskAgain, registration.answered(noReply, now = 2_000L))
+        assertEquals(Next.RetryAfter(60_000L), registration.answered(noReply, now = 3_000L))
+        assertTrue(registration.retryDue(now = 63_000L))
+        assertEquals(Next.Registered(afterMs = 63_500L, late = false), registration.answered(null, now = 63_500L))
+    }
+
+    @Test
+    fun aRenewalRequestThatCouldNotBeSentIsTriedAgainLater() {
+        val registration = renewing()
+        assertTrue(registration.retryDue(now = 1_000L))
+
+        registration.couldNotAskAgain()
+
+        assertTrue(registration.isWaitingToRetry)
+        assertFalse(registration.retryDue(now = 60_999L))
+        assertTrue(registration.retryDue(now = 61_000L))
+    }
+
+    @Test
+    fun aStartAfterARenewalGivesUpAsStartUpDoes() {
+        val registration = renewing()
+        registration.stop()
+        registration.asked(now = 200_000L)
+
+        assertEquals(Next.RetryAfter(2_000L), registration.answered(failed, now = 200_000L))
+        assertTrue(registration.retryDue(now = 202_000L))
+        assertEquals(Next.RetryAfter(10_000L), registration.answered(failed, now = 202_000L))
+        assertTrue(registration.retryDue(now = 212_000L))
+        assertEquals(Next.RetryAfter(30_000L), registration.answered(failed, now = 212_000L))
+        assertTrue(registration.retryDue(now = 242_000L))
+        assertEquals(Next.GaveUp(failed), registration.answered(failed, now = 242_000L))
+    }
+
+    @Test
+    fun aRenewalDeadlinePastTheLargestClockReadingIsNotDueBeforeIt() {
+        val registration = renewing(now = Long.MAX_VALUE - 10L)
+
+        assertFalse(registration.retryDue(now = Long.MAX_VALUE - 1L))
+        assertTrue(registration.retryDue(now = Long.MAX_VALUE))
+    }
+
+    @Test
+    fun aStartAfterARenewalWithoutAStopGivesUpAsStartUpDoes() {
+        val registration = renewing()
+        registration.asked(now = 200_000L)
+
+        assertEquals(Next.RetryAfter(2_000L), registration.answered(failed, now = 200_000L))
+        assertTrue(registration.retryDue(now = 202_000L))
+        assertEquals(Next.RetryAfter(10_000L), registration.answered(failed, now = 202_000L))
+        assertTrue(registration.retryDue(now = 212_000L))
+        assertEquals(Next.RetryAfter(30_000L), registration.answered(failed, now = 212_000L))
+        assertTrue(registration.retryDue(now = 242_000L))
+        assertEquals(Next.GaveUp(failed), registration.answered(failed, now = 242_000L))
+    }
+
+    @Test
+    fun aRenewalStartsTheRefusalDelaysAfresh() {
+        val registration = AdvertisementRegistration(renewDelayMs = 1_000L)
+        registration.asked(now = 0L)
+        registration.answered(failed, now = 0L)
+        registration.retryDue(now = 2_000L)
+        registration.answered(failed, now = 2_000L)
+        registration.retryDue(now = 12_000L)
+        registration.answered(null, now = 12_000L)
+
+        registration.renew(now = 100_000L)
+        assertTrue(registration.retryDue(now = 101_000L))
+
+        assertEquals(Next.RetryAfter(2_000L), registration.answered(failed, now = 101_000L))
+    }
+
+    @Test
+    fun aRenewalStartsTheMissingAnswerBudgetAfresh() {
+        val registration = AdvertisementRegistration(maxRequests = 2, renewDelayMs = 1_000L)
+        registration.asked(now = 0L)
+        registration.answered(noReply, now = 1L)
+        registration.answered(null, now = 2L)
+
+        registration.renew(now = 100_000L)
+        assertTrue(registration.retryDue(now = 101_000L))
+
+        assertEquals(Next.AskAgain, registration.answered(noReply, now = 102_000L))
+    }
+
+    @Test
+    fun aRenewalRequestAskedAgainThatCouldNotBeSentWaitsFromThatRequest() {
+        val registration = renewing()
+        assertTrue(registration.retryDue(now = 1_000L))
+        assertEquals(Next.AskAgain, registration.answered(noReply, now = 2_000L))
+
+        registration.couldNotAskAgain()
+
+        assertFalse(registration.retryDue(now = 61_999L))
+        assertTrue(registration.retryDue(now = 62_000L))
+    }
+
+    @Test
+    fun aNegativeRenewalDelayIsRefusedAndNoneIsAllowed() {
+        assertFailsWith<IllegalArgumentException> { AdvertisementRegistration(renewDelayMs = -1L) }
+        assertFailsWith<IllegalArgumentException> { AdvertisementRegistration(renewRetryMs = -1L) }
+
+        val immediate = AdvertisementRegistration(renewDelayMs = 0L, renewRetryMs = 0L)
+        immediate.asked(now = 0L)
+        immediate.answered(null, now = 1L)
+        immediate.renew(now = 10L)
+        assertTrue(immediate.retryDue(now = 10L))
+    }
+
+    @Test
+    fun theDefaultRenewalWaitsASecondThenAMinuteAfterTheRefusalDelays() {
+        val registration = AdvertisementRegistration()
+        registration.asked(now = 0L)
+        registration.answered(null, now = 1L)
+        registration.renew(now = 0L)
+
+        assertFalse(registration.retryDue(now = 999L))
+        assertTrue(registration.retryDue(now = 1_000L))
+        assertEquals(Next.RetryAfter(2_000L), registration.answered(failed, now = 1_000L))
+        assertTrue(registration.retryDue(now = 3_000L))
+        assertEquals(Next.RetryAfter(10_000L), registration.answered(failed, now = 3_000L))
+        assertTrue(registration.retryDue(now = 13_000L))
+        assertEquals(Next.RetryAfter(30_000L), registration.answered(failed, now = 13_000L))
+        assertTrue(registration.retryDue(now = 43_000L))
+        assertEquals(Next.RetryAfter(60_000L), registration.answered(failed, now = 43_000L))
+    }
+
+    @Test
+    fun somethingIsAskedForFromTheFirstRequestUntilAStop() {
+        val registration = AdvertisementRegistration()
+        assertFalse(registration.askedForAnything)
+
+        registration.asked(now = 0L)
+        assertTrue(registration.askedForAnything)
+
+        registration.stop()
+        assertFalse(registration.askedForAnything)
+    }
 }

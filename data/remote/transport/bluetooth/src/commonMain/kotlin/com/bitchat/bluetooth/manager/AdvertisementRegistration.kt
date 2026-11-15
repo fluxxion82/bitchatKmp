@@ -17,16 +17,28 @@ package com.bitchat.bluetooth.manager
  * previous process can leave behind. Any other refusal is final. A delay cannot be negative. A deadline
  * or an elapsed time too large for a Long is capped at Long.MAX_VALUE; the deadline falls due there.
  *
+ * After the adapter comes back from being off ([renew]) BlueZ still holds the advertisement and nothing
+ * has it on the air: it is unregistered, asked for again after [renewDelayMs] (BlueZ frees the old
+ * instance's slot only once it is idle), and from then on never given up: any refusal is asked again
+ * after each of [failedRetryDelaysMs] and then every [renewRetryMs], as are missing answers once
+ * [maxRequests] are used up and a request that could not be sent.
+ *
  * Pure bookkeeping: the caller makes the D-Bus calls and holds the lock. Times are milliseconds from
  * a clock that only goes forward.
  */
 class AdvertisementRegistration(
     private val maxRequests: Int = 3,
     failedRetryDelaysMs: List<Long> = listOf(2_000L, 10_000L, 30_000L),
+    private val renewDelayMs: Long = 1_000L,
+    private val renewRetryMs: Long = 60_000L,
 ) {
     // A copy, checked as the copy: the caller's list may change afterwards.
     private val failedRetryDelaysMs = failedRetryDelaysMs.toList().also { delays ->
         require(delays.all { it >= 0L }) { "a retry delay cannot be negative: $delays" }
+    }
+
+    init {
+        require(renewDelayMs >= 0L && renewRetryMs >= 0L) { "a renewal delay cannot be negative" }
     }
 
     sealed interface Next {
@@ -54,10 +66,15 @@ class AdvertisementRegistration(
     private var failedAnswers = 0
     private var retryAt = 0L
     private var late = false
+    private var renewing = false
+    private var lastRequestAt = 0L
 
     /** A request is out, or the next one is waiting for its delay to pass. */
     val isAsking: Boolean get() = state == State.ASKING || state == State.WAITING_TO_RETRY
     val isRegistered: Boolean get() = state == State.REGISTERED
+
+    /** Something was asked for since the last [stop]: BlueZ may hold a client for it. */
+    val askedForAnything: Boolean get() = state != State.IDLE
 
     /** The next request waits for [retryDue]. */
     val isWaitingToRetry: Boolean get() = state == State.WAITING_TO_RETRY
@@ -69,6 +86,23 @@ class AdvertisementRegistration(
         requests = 1
         failedAnswers = 0
         late = false
+        renewing = false
+    }
+
+    /**
+     * The adapter came back at [now] after it was off: the request is made again once [renewDelayMs]
+     * has passed ([retryDue]). True when BlueZ must first be asked to unregister, as for [stop].
+     */
+    fun renew(now: Long): Boolean {
+        val asked = askedForAnything
+        state = State.WAITING_TO_RETRY
+        firstAskedAt = now
+        retryAt = deadline(now, renewDelayMs)
+        requests = 1
+        failedAnswers = 0
+        late = false
+        renewing = true
+        return asked
     }
 
     /** The outstanding request ended at [now]: [errorName] is null for a method return. */
@@ -81,27 +115,33 @@ class AdvertisementRegistration(
             }
             NO_REPLY -> if (requests < maxRequests) {
                 requests++
+                lastRequestAt = now
                 Next.AskAgain
+            } else if (renewing) {
+                waitToRetry(now, renewRetryMs)
             } else {
                 state = State.GAVE_UP
                 Next.GaveUp("no answer to $requests requests")
             }
-            FAILED -> if (failedAnswers < failedRetryDelaysMs.size) {
-                val delayMs = failedRetryDelaysMs[failedAnswers++]
-                state = State.WAITING_TO_RETRY
-                // delayMs is not negative, so a deadline below now is a sum that wrapped.
-                retryAt = (now + delayMs).let { if (it < now) Long.MAX_VALUE else it }
-                Next.RetryAfter(delayMs)
+            else -> if (renewing) {
+                waitToRetry(now, if (failedAnswers < failedRetryDelaysMs.size) failedRetryDelaysMs[failedAnswers++] else renewRetryMs)
+            } else if (errorName == FAILED && failedAnswers < failedRetryDelaysMs.size) {
+                waitToRetry(now, failedRetryDelaysMs[failedAnswers++])
             } else {
-                state = State.GAVE_UP
-                Next.GaveUp(errorName)
-            }
-            else -> {
                 state = State.GAVE_UP
                 Next.GaveUp(errorName)
             }
         }
     }
+
+    private fun waitToRetry(now: Long, delayMs: Long): Next {
+        state = State.WAITING_TO_RETRY
+        retryAt = deadline(now, delayMs)
+        return Next.RetryAfter(delayMs)
+    }
+
+    // delayMs is not negative, so a deadline below now is a sum that wrapped.
+    private fun deadline(now: Long, delayMs: Long): Long = (now + delayMs).let { if (it < now) Long.MAX_VALUE else it }
 
     // The clock only goes forward, so a negative difference is one that wrapped.
     private fun elapsedSince(then: Long, now: Long): Long = (now - then).let { if (it < 0L) Long.MAX_VALUE else it }
@@ -110,12 +150,14 @@ class AdvertisementRegistration(
     fun retryDue(now: Long): Boolean {
         if (state != State.WAITING_TO_RETRY || now < retryAt) return false
         state = State.ASKING
+        lastRequestAt = now
         return true
     }
 
     /** The request [Next.AskAgain] called for could not be sent. */
     fun couldNotAskAgain() {
-        if (state == State.ASKING) state = State.GAVE_UP
+        if (state != State.ASKING) return
+        if (renewing) waitToRetry(lastRequestAt, renewRetryMs) else state = State.GAVE_UP
     }
 
     /** Start-up goes on without the answer, which is still taken when it comes. False if it has come. */
@@ -132,7 +174,7 @@ class AdvertisementRegistration(
      * DoesNotExist, which costs nothing.
      */
     fun stop(): Boolean {
-        val asked = state != State.IDLE
+        val asked = askedForAnything
         state = State.IDLE
         requests = 0
         failedAnswers = 0

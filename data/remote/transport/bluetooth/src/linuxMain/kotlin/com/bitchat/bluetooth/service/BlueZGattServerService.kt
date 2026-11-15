@@ -69,6 +69,13 @@ class BlueZGattServerService(
         private const val INTERFACES_REMOVED_MATCH =
             "type='signal',sender='org.bluez'," +
                 "interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'"
+
+        // The adapter powering off and on, and its discovery stopping: see [AdapterWatch].
+        private const val ADAPTER_PROPERTIES_MATCH =
+            "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties'," +
+                "member='PropertiesChanged',path='$ADAPTER_PATH',arg0='org.bluez.Adapter1'"
+
+        private val SIGNAL_MATCHES = listOf(DEVICE_PROPERTIES_MATCH, INTERFACES_REMOVED_MATCH, ADAPTER_PROPERTIES_MATCH)
         private const val APP_PATH = "/org/bitchat/gatt"
         private const val SERVICE_PATH = "/org/bitchat/gatt/service0"
         private const val CHAR_PATH = "/org/bitchat/gatt/service0/char0"
@@ -186,6 +193,12 @@ class BlueZGattServerService(
 
     /** Set by [BlueZConnectionService]: BlueZ dropped the device object. */
     internal var onDeviceRemoved: ((String) -> Unit)? = null
+
+    /**
+     * Set by [BlueZConnectionService]: the adapter's `Powered` and `Discovering` as BlueZ reported
+     * them, each null when the signal did not carry it.
+     */
+    internal var onAdapterChanged: ((powered: Boolean?, discovering: Boolean?) -> Unit)? = null
 
     // Connected clients tracked by device address
     private val connectedClients = GattClientRegistry()
@@ -467,7 +480,7 @@ class BlueZGattServerService(
 
         val installed = mutableListOf<String>()
         memScoped {
-            listOf(DEVICE_PROPERTIES_MATCH, INTERFACES_REMOVED_MATCH).forEach { rule ->
+            SIGNAL_MATCHES.forEach { rule ->
                 val error = alloc<DBusError>()
                 dbus_error_init(error.ptr)
                 dbus_bus_add_match(connection, rule, error.ptr)
@@ -499,7 +512,7 @@ class BlueZGattServerService(
         matchConnection = null
 
         memScoped {
-            listOf(DEVICE_PROPERTIES_MATCH, INTERFACES_REMOVED_MATCH).forEach { rule ->
+            SIGNAL_MATCHES.forEach { rule ->
                 val error = alloc<DBusError>()
                 dbus_error_init(error.ptr)
                 dbus_bus_remove_match(connection, rule, error.ptr)
@@ -1453,6 +1466,10 @@ private fun observeDeviceSignal(message: CPointer<DBusMessage>, server: BlueZGat
     when {
         iface == "org.freedesktop.DBus.Properties" && member == "PropertiesChanged" -> {
             val path = dbus_message_get_path(message)?.toKString() ?: return
+            if (path == BlueZObjectPath.ADAPTER_PATH) {
+                readAdapterChange(message)?.let { server.onAdapterChanged?.invoke(it.powered, it.discovering) }
+                return
+            }
             // Only the adapter the app uses: an address alone would make the same peer on another
             // controller pass for the link here.
             if (!BlueZObjectPath.isOnAdapter(path)) return
@@ -1528,6 +1545,54 @@ private fun readDeviceChange(message: CPointer<DBusMessage>): DeviceChange? = me
         dbus_message_iter_next(changedIter.ptr)
     }
     DeviceChange(connected, heard)
+}
+
+/**
+ * What an `org.bluez.Adapter1` `PropertiesChanged` says about power and discovery; a property the
+ * signal does not carry is null. Same signature as [readDeviceChange]'s.
+ */
+private class AdapterChange(val powered: Boolean?, val discovering: Boolean?)
+
+@OptIn(ExperimentalForeignApi::class)
+private fun readAdapterChange(message: CPointer<DBusMessage>): AdapterChange? = memScoped {
+    val iter = alloc<DBusMessageIter>()
+    if (dbus_message_iter_init(message, iter.ptr) == 0u) return@memScoped null
+
+    if (dbus_message_iter_get_arg_type(iter.ptr) != DBUS_TYPE_STRING.toInt()) return@memScoped null
+    val ifacePtr = alloc<CPointerVar<ByteVar>>()
+    dbus_message_iter_get_basic(iter.ptr, ifacePtr.ptr)
+    if (ifacePtr.value?.toKString() != "org.bluez.Adapter1") return@memScoped null
+
+    dbus_message_iter_next(iter.ptr)
+    if (dbus_message_iter_get_arg_type(iter.ptr) != DBUS_TYPE_ARRAY.toInt()) return@memScoped null
+
+    val changedIter = alloc<DBusMessageIter>()
+    dbus_message_iter_recurse(iter.ptr, changedIter.ptr)
+    var powered: Boolean? = null
+    var discovering: Boolean? = null
+    while (dbus_message_iter_get_arg_type(changedIter.ptr) == DBUS_TYPE_DICT_ENTRY.toInt()) {
+        val entryIter = alloc<DBusMessageIter>()
+        dbus_message_iter_recurse(changedIter.ptr, entryIter.ptr)
+        if (dbus_message_iter_get_arg_type(entryIter.ptr) == DBUS_TYPE_STRING.toInt()) {
+            val keyPtr = alloc<CPointerVar<ByteVar>>()
+            dbus_message_iter_get_basic(entryIter.ptr, keyPtr.ptr)
+            val key = keyPtr.value?.toKString()
+            if (key == "Powered" || key == "Discovering") {
+                dbus_message_iter_next(entryIter.ptr)
+                if (dbus_message_iter_get_arg_type(entryIter.ptr) == DBUS_TYPE_VARIANT.toInt()) {
+                    val variantIter = alloc<DBusMessageIter>()
+                    dbus_message_iter_recurse(entryIter.ptr, variantIter.ptr)
+                    if (dbus_message_iter_get_arg_type(variantIter.ptr) == DBUS_TYPE_BOOLEAN.toInt()) {
+                        val value = alloc<UIntVar>()
+                        dbus_message_iter_get_basic(variantIter.ptr, value.ptr)
+                        if (key == "Powered") powered = value.value != 0u else discovering = value.value != 0u
+                    }
+                }
+            }
+        }
+        dbus_message_iter_next(changedIter.ptr)
+    }
+    AdapterChange(powered, discovering)
 }
 
 /**

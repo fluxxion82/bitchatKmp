@@ -93,6 +93,35 @@ class BlueZAdvertisingService(
 
     override suspend fun stopAdvertising() = lifecycle.withLock { stop() }
 
+    /**
+     * The adapter came back after it was off: BlueZ still holds the advertisement and the kernel may
+     * not have it on the air. Unregister it and register it again (see
+     * [AdvertisementRegistration.renew]); the dispatch loop makes the request and takes the answer.
+     * Nothing waits here for the bus: both messages only go into the connection's queue. False when
+     * the unregister could not be queued: nothing was changed, and the caller asks again later (a
+     * request made over the old registration would be answered AlreadyExists and change nothing).
+     */
+    suspend fun renewRegistration(): Boolean = lifecycle.withLock {
+        if (!isCurrentlyAdvertising) return@withLock true
+        val connection = dbusConnection ?: return@withLock true
+        val renewed = synchronized(registrationLock) {
+            if (registration.askedForAnything && !queueUnregister(connection)) return@synchronized false
+            pendingRegistration?.let { call ->
+                pendingRegistration = null
+                dbus_pending_call_cancel(call)
+                dbus_pending_call_unref(call)
+            }
+            registration.renew(monotonicMillis())
+            true
+        }
+        if (renewed) {
+            logInfo(TAG, "Registering the advertisement again: the adapter came back after it was off")
+        } else {
+            logError(TAG, "Could not queue UnregisterAdvertisement; registering the advertisement again later")
+        }
+        renewed
+    }
+
     private fun start(serviceUuid: String, deviceName: String) {
         if (isCurrentlyAdvertising) {
             logDebug(TAG, "Already advertising")
@@ -600,29 +629,28 @@ class BlueZAdvertisingService(
         if (!unregister || connection == null) return
 
         logDebug(TAG, "Unregistering advertisement...")
-        memScoped {
-            val message = dbus_message_new_method_call(
-                BLUEZ_SERVICE,
-                ADAPTER_PATH,
-                LE_ADVERTISING_MANAGER_IFACE,
-                "UnregisterAdvertisement"
-            )
-
-            if (message != null) {
-                val iter = alloc<DBusMessageIter>()
-                dbus_message_iter_init_append(message, iter.ptr)
-
-                val advPathStr = ADVERTISEMENT_PATH.cstr.ptr
-                val advPath = alloc<CPointerVar<ByteVar>>()
-                advPath.value = advPathStr
-                dbus_message_iter_append_basic(iter.ptr, DBUS_TYPE_OBJECT_PATH.toInt(), advPath.ptr)
-
-                dbus_connection_send(connection, message, null)
-                dbus_connection_flush(connection)
-                dbus_message_unref(message)
-            }
-        }
+        if (queueUnregister(connection)) dbus_connection_flush(connection)
         logDebug(TAG, "Advertisement unregistered")
+    }
+
+    /** Put UnregisterAdvertisement into the connection's queue, asking for no answer; false when it could not be. */
+    private fun queueUnregister(connection: CPointer<DBusConnection>): Boolean = memScoped {
+        val message = dbus_message_new_method_call(
+            BLUEZ_SERVICE,
+            ADAPTER_PATH,
+            LE_ADVERTISING_MANAGER_IFACE,
+            "UnregisterAdvertisement"
+        ) ?: return@memScoped false
+        try {
+            val iter = alloc<DBusMessageIter>()
+            dbus_message_iter_init_append(message, iter.ptr)
+            val advPath = alloc<CPointerVar<ByteVar>>()
+            advPath.value = ADVERTISEMENT_PATH.cstr.ptr
+            if (dbus_message_iter_append_basic(iter.ptr, DBUS_TYPE_OBJECT_PATH.toInt(), advPath.ptr) == 0u) return@memScoped false
+            dbus_connection_send(connection, message, null) != 0u
+        } finally {
+            dbus_message_unref(message)
+        }
     }
 }
 

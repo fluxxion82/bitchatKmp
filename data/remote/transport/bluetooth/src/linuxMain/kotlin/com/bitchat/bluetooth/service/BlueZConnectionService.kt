@@ -1,5 +1,6 @@
 package com.bitchat.bluetooth.service
 
+import com.bitchat.bluetooth.manager.AdapterWatch
 import com.bitchat.bluetooth.manager.CentralLinkPolicy
 import com.bitchat.bluetooth.manager.ConnectCall
 import com.bitchat.bluetooth.manager.ConnectCallLedger
@@ -108,6 +109,14 @@ class BlueZConnectionService(
     // connection, which the advertising service's dispatcher pumps as well as the server's own, so
     // it takes that rule failing to install, or neither dispatcher running, for none to arrive.
     private val reportsHeard = AtomicInt(0)
+
+    // What BlueZ last reported about the adapter's power and discovery; fed on the D-Bus dispatch
+    // thread like the record of advertisers, read by the reconciliation loop.
+    private val adapter = AdapterWatch()
+
+    // A power return whose advertisement renewal has not been set up yet. Only the reconciliation
+    // loop reads and writes it.
+    private var renewalOwed = false
 
     // Addresses of peers this node is already talking to, keyed by peer ID rather than by MAC.
     // Android rotates its advertising address, so the same phone is offered by the scanner under a
@@ -588,6 +597,7 @@ class BlueZConnectionService(
                     if (connectionMutex.withLock { connectCalls.exitDue(monotonicMs()) }) {
                         exitIfBluezAnswers()
                     }
+                    recoverFromPowerLoss()
                     val released = connectionMutex.withLock {
                         linkPolicy.releaseUnheld(gattClient.heldAddresses(), monotonicMs())
                     }
@@ -602,6 +612,25 @@ class BlueZConnectionService(
                     logError(TAG, "Link reconciliation failed: ${e.message}")
                 }
             }
+        }
+    }
+
+    /**
+     * Ask again for what BlueZ dropped when the adapter powered off: the advertisement it still
+     * holds but nothing has on the air, and discovery, which it ended for everybody. Measured on the
+     * Compose board on 2026-10-15: after a controller hardware error the kernel reset it, and the
+     * board neither advertised nor discovered for two hours until the app was restarted.
+     *
+     * The discovery asked for here belongs to a connection of this app's own, not to gattlib's; see
+     * [BlueZDiscoverySession]. Asked for only while a scan is meant to run.
+     */
+    private suspend fun recoverFromPowerLoss() {
+        if (adapter.takePowerReturn()) renewalOwed = true
+        if (renewalOwed && advertisingService.renewRegistration()) renewalOwed = false
+        if (!scanningService.isScanning || !adapter.discoveryDue(monotonicMs())) return
+        logInfo(TAG, "BlueZ is not discovering; asking it to")
+        if (BlueZDiscoverySession.resume(BlueZManager.SERVICE_UUID) == true) {
+            logInfo(TAG, "BlueZ is discovering again")
         }
     }
 
@@ -633,7 +662,8 @@ class BlueZConnectionService(
                 "server=[${gattServer.getConnectedClients().short()}] bluez-links=[${orphans.tracked().short()}] " +
                 "attempts=$attempts policy-links=$counted heard=$heardCount reports=$reports" +
                 (dialTimeLeft?.let { " dial-budget=${dialTimeLeftText(it)}" } ?: "") +
-                connectCallsText(timedOut, BlueZDeviceBus.releasesWritten, busRefused))
+                connectCallsText(timedOut, BlueZDeviceBus.releasesWritten, busRefused) +
+                adapter.statusText())
     }
 
     /**
@@ -769,6 +799,9 @@ class BlueZConnectionService(
             reportsHeard.incrementAndGet()
         }
         gattServer.onDeviceRemoved = { address -> heard.onRemoved(address) }
+        gattServer.onAdapterChanged = { powered, discovering ->
+            adapter.onChanged(powered, discovering, monotonicMs())
+        }
         gattServer.onDeviceLinkGone = { address ->
             orphans.onLinkGone(address)
             coroutineScopeFacade.applicationScope.launch { reapOutboundLink(address) }
