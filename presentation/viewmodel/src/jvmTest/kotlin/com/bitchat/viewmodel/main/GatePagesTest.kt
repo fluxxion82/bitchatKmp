@@ -5,6 +5,7 @@ import com.bitchat.domain.app.model.BatteryOptimizationStatus
 import com.bitchat.domain.app.model.UserState
 import com.bitchat.domain.app.repository.AppRepository
 import com.bitchat.domain.connectivity.repository.ConnectivityRepository
+import com.bitchat.domain.location.AskForLocationAccess
 import com.bitchat.domain.location.model.Channel
 import com.bitchat.domain.user.GetUserState
 import com.bitchat.domain.user.ObserveUserState
@@ -25,13 +26,19 @@ import com.bitchat.viewmodel.permissions.PermissionsErrorViewModel
 import com.bitchat.viewvo.permissions.PermissionType
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -44,6 +51,10 @@ class GatePagesTest : BaseViewModelTest() {
     private var permissionsGranted = true
     private var bluetoothOn = true
     private var locationOn = true
+    private var locationUndecided = false
+    private val locationAnswer = CompletableDeferred<Boolean>()
+    private var locationAsks = 0
+    private var busLingers = false
     private var batteryOptimization = BatteryOptimizationStatus.DISABLED
     private var saved: UserState? = null
 
@@ -59,11 +70,30 @@ class GatePagesTest : BaseViewModelTest() {
     private val connectivityRepository = mockk<ConnectivityRepository> {
         coEvery { isBluetoothEnabled() } answers { bluetoothOn }
         coEvery { isLocationServicesEnabled() } answers { locationOn }
+        coEvery { askForLocationAccess() } coAnswers { askForLocation() }
+    }
+
+    // As on iOS: undecided reads as location off, an ask returns once the user has answered, and
+    // a second ask meanwhile waits for that answer and then has nothing left to ask.
+    private suspend fun askForLocation(): Boolean {
+        if (!locationUndecided) return false
+        val asked = locationAsks++ == 0
+        locationOn = locationAnswer.await()
+        locationUndecided = false
+        return asked
+    }
+
+    private fun undecidedLocation() {
+        locationOn = false
+        locationUndecided = true
     }
     private val userEventBus = object : UserEventBus {
         private val events = MutableSharedFlow<UserEvent>(replay = 1)
         override fun events(): Flow<UserEvent> = events
-        override suspend fun update(event: UserEvent) = events.emit(event)
+        override suspend fun update(event: UserEvent) {
+            events.emit(event)
+            if (busLingers) delay(1)
+        }
     }
     private val getUserState = GetUserState(userRepository, appRepository, connectivityRepository)
     private val saveUserStateAction = SaveUserStateAction(
@@ -210,6 +240,118 @@ class GatePagesTest : BaseViewModelTest() {
         assertEquals(listOf<MainNavigation>(BluetoothDisabled, BluetoothDisabled), shown)
     }
 
+    // --- asking for location before the system has asked the user ---
+
+    @Test
+    fun `an undecided location is asked for without showing the location page`() = runTest {
+        undecidedLocation()
+        start()
+
+        assertEquals(1, locationAsks)
+        assertEquals(emptyList(), shown)
+    }
+
+    // viewModelScope runs at once on the main thread: a state can be shown before the constructor is done.
+    @Test
+    fun `a state shown while the view model is still being built is asked for`() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        undecidedLocation()
+        start()
+
+        assertEquals(1, locationAsks)
+    }
+
+    @Test
+    fun `allowing location shows the mesh chat`() = runTest {
+        undecidedLocation()
+        start()
+
+        locationAnswer.complete(true)
+        runCurrent()
+
+        assertEquals(listOf<MainNavigation>(mesh), shown)
+    }
+
+    // The mesh and LoRa start only on a saved active state.
+    @Test
+    fun `allowing location saves the mesh chat as the state`() = runTest {
+        undecidedLocation()
+        start()
+
+        locationAnswer.complete(true)
+        runCurrent()
+
+        assertEquals(UserState.Active(ActiveState.Chat(Channel.Mesh)), saved)
+    }
+
+    @Test
+    fun `refusing location shows the location page`() = runTest {
+        undecidedLocation()
+        start()
+
+        locationAnswer.complete(false)
+        runCurrent()
+
+        assertEquals(listOf<MainNavigation>(LocationServicesDisabled), shown)
+    }
+
+    // The state a save publishes can be handled before the save returns: the ask is over by then.
+    @Test
+    fun `refusing location shows the page when the state is handled before the save returns`() = runTest {
+        busLingers = true
+        undecidedLocation()
+        start()
+
+        locationAnswer.complete(false)
+        advanceUntilIdle()
+
+        assertEquals(listOf<MainNavigation>(LocationServicesDisabled), shown)
+    }
+
+    @Test
+    fun `a state that arrives while the user is asked shows nothing more`() = runTest {
+        undecidedLocation()
+        start()
+
+        userEventBus.update(UserEvent.StateChanged)
+        runCurrent()
+        assertEquals(emptyList(), shown)
+
+        locationAnswer.complete(true)
+        runCurrent()
+
+        assertEquals(listOf<MainNavigation>(mesh), shown)
+    }
+
+    @Test
+    fun `allowing location with another gate closed shows that gate`() = runTest {
+        undecidedLocation()
+        start()
+
+        bluetoothOn = false
+        locationAnswer.complete(true)
+        runCurrent()
+
+        assertEquals(listOf<MainNavigation>(BluetoothDisabled), shown)
+    }
+
+    @Test
+    fun `location is asked for once Bluetooth is on`() = runTest {
+        bluetoothOn = false
+        undecidedLocation()
+        start()
+
+        bluetoothOn = true
+        bluetoothPage().onBluetoothEnabled()
+        runCurrent()
+        assertEquals(listOf<MainNavigation>(BluetoothDisabled), shown)
+
+        locationAnswer.complete(true)
+        runCurrent()
+
+        assertEquals(listOf(BluetoothDisabled, mesh), shown)
+    }
+
     private fun bluetoothPage() = BluetoothDisabledViewModel(saveUserStateAction)
 
     private fun locationPage() = LocationDisabledViewModel(saveUserStateAction)
@@ -240,12 +382,13 @@ class GatePagesTest : BaseViewModelTest() {
             leaveChannel = mockk(relaxed = true),
             setUserNickname = mockk(relaxed = true),
             toggleBookmarkUseCase = mockk(relaxed = true),
-            saveUserStateAction = mockk(relaxed = true),
+            saveUserStateAction = saveUserStateAction,
             markPrivateChatRead = mockk(relaxed = true),
             clearAllData = mockk(relaxed = true),
             observeMeshChannelPeople = mockk(relaxed = true),
             clearSelectedPrivatePeer = mockk(relaxed = true),
             resolveChatFallback = mockk(relaxed = true),
+            askForLocationAccess = AskForLocationAccess(connectivityRepository),
         )
         backgroundScope.launch { for (page in viewModel.navigation) shown += page }
         runCurrent()

@@ -57,6 +57,7 @@ import com.bitchat.domain.location.GetBookmarkNames
 import com.bitchat.domain.location.GetBookmarkedChannels
 import com.bitchat.domain.location.GetLocationGeohash
 import com.bitchat.domain.location.GetLocationNames
+import com.bitchat.domain.location.AskForLocationAccess
 import com.bitchat.domain.location.GetLocationServicesEnabled
 import com.bitchat.domain.location.GetParticipantCounts
 import com.bitchat.domain.location.GetPermissionState
@@ -242,6 +243,7 @@ val domainModule = module {
     single { GetBookmarkNames(locationRepository = get()) }
     single { GetTeleportState(locationRepository = get()) }
     single { GetLocationServicesEnabled(locationRepository = get()) }
+    single { AskForLocationAccess(connectivityRepository = get()) }
     single { GetLocationNames(locationRepository = get()) }
     single { ResolveLocationName(locationRepository = get()) }
 

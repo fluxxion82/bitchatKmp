@@ -97,6 +97,7 @@ class MainViewModelUserStateTest : BaseViewModelTest() {
             observeMeshChannelPeople = mockk(relaxed = true),
             clearSelectedPrivatePeer = mockk(relaxed = true),
             resolveChatFallback = mockk(relaxed = true),
+            askForLocationAccess = mockk(relaxed = true),
         )
     }
 }

@@ -44,6 +44,7 @@ val viewModelModule = module {
             observeMeshChannelPeople = get(),
             clearSelectedPrivatePeer = get(),
             resolveChatFallback = get(),
+            askForLocationAccess = get(),
         )
     }
     viewModel {

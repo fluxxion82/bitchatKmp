@@ -18,6 +18,7 @@ import com.bitchat.domain.chat.ObserveLatestUnreadPrivatePeer
 import com.bitchat.domain.chat.ObservePeerSessionStates
 import com.bitchat.domain.chat.ObservePrivateChats
 import com.bitchat.domain.chat.ObserveUnreadPrivatePeers
+import com.bitchat.domain.location.AskForLocationAccess
 import com.bitchat.domain.location.ObserveChannelParticipants
 import com.bitchat.domain.location.ObserveCurrentChannelBookmarkState
 import com.bitchat.domain.location.ObserveHasNotes
@@ -56,6 +57,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlin.time.Clock
 import com.bitchat.domain.location.model.Channel as BitchatChannel
 
@@ -87,11 +89,15 @@ class MainViewModel(
     private val observeMeshChannelPeople: ObserveMeshChannelPeople,
     private val clearSelectedPrivatePeer: ClearSelectedPrivatePeer,
     private val resolveChatFallback: ResolveChatFallback,
+    private val askForLocationAccess: AskForLocationAccess,
 ) : ViewModel() {
     val navigation = Channel<MainNavigation>(Channel.RENDEZVOUS)
 
     /** DM switches, in call order and never cut halfway (see [OrderedTransitions]). */
     private val dmSwitches = OrderedTransitions(viewModelScope)
+
+    // Above init: the first state can be shown before the constructor is done.
+    private val locationAsk = Mutex()
 
     val appTheme = MutableStateFlow(AppTheme.SYSTEM)
 
@@ -246,6 +252,22 @@ class MainViewModel(
         }
     }
 
+    /** Asks first where the platform can still ask the user; the page is for everything else. */
+    private suspend fun askForLocationOrShowPage() {
+        // Whoever is asking shows what comes of the answer.
+        if (!locationAsk.tryLock()) return
+        val answered = try {
+            askForLocationAccess()
+        } finally {
+            locationAsk.unlock()
+        }
+        if (answered) {
+            saveUserStateAction(UserStateAction.Chat(BitchatChannel.Mesh))
+        } else {
+            navigation.send(LocationServicesDisabled)
+        }
+    }
+
     fun goToNextStep() {
         viewModelScope.launch { showUserState(getUserState()) }
     }
@@ -323,7 +345,7 @@ class MainViewModel(
 
             is UserState.BatteryOptimization -> navigation.send(OptimizationsSuggested(userState.status))
             UserState.BluetoothDisabled -> navigation.send(BluetoothDisabled)
-            UserState.LocationServicesDisabled -> navigation.send(LocationServicesDisabled)
+            UserState.LocationServicesDisabled -> askForLocationOrShowPage()
             UserState.PermissionsRequired -> navigation.send(PermissionsRequest)
         }
     }

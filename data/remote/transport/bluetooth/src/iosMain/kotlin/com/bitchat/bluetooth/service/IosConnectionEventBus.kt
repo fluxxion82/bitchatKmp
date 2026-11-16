@@ -10,10 +10,15 @@ import kotlinx.cinterop.alloc
 import kotlinx.cinterop.memScoped
 import kotlinx.cinterop.ptr
 import kotlinx.cinterop.value
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import platform.CoreBluetooth.CBCentralManager
 import platform.CoreBluetooth.CBCentralManagerDelegateProtocol
 import platform.CoreBluetooth.CBManagerState
@@ -53,7 +58,7 @@ class IosConnectionEventBus(
 
     private val connectionState = MutableStateFlow(getCurrentConnectionState())
     private val bluetoothConnectionState = MutableStateFlow<BluetoothConnectionEvent?>(null)
-    private val locationConnectionState = MutableStateFlow(getCurrentLocationState())
+    private val locationConnectionState = MutableStateFlow(LocationConnectionEvent.DISCONNECTED)
 
     private val networkMonitor = nw_path_monitor_create()
     private val queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT.toLong(), 0u)
@@ -62,6 +67,8 @@ class IosConnectionEventBus(
     private var bluetoothDelegate: BluetoothDelegate? = null
     private var locationManager: CLLocationManager? = null
     private var locationDelegate: LocationDelegate? = null
+    private val locationAsk = Mutex()
+    private val locationAnswered = MutableStateFlow(false)
 
     init {
         setupNetworkMonitoring()
@@ -79,8 +86,22 @@ class IosConnectionEventBus(
     }
 
     override suspend fun getLocationConnectionEvent(): Flow<LocationConnectionEvent> {
-        locationConnectionState.emit(getCurrentLocationState())
+        locationConnectionState.emit(withContext(Dispatchers.Main.immediate) { getCurrentLocationState() })
         return locationConnectionState
+    }
+
+    override suspend fun askForLocationAccess(): Boolean = locationAsk.withLock {
+        withContext(Dispatchers.Main.immediate) {
+            val manager = mainLocationManager()
+            // Cleared before the status is read, so an answer from here on is not missed.
+            locationAnswered.value = false
+            if (!asksForLocationAccess(CLLocationManager.locationServicesEnabled(), manager.authorizationStatus)) {
+                return@withContext false
+            }
+            manager.requestWhenInUseAuthorization()
+            locationAnswered.first { it }
+            true
+        }
     }
 
     private fun setupNetworkMonitoring() {
@@ -171,6 +192,7 @@ class IosConnectionEventBus(
     private fun setupLocationMonitoring() {
         locationDelegate = LocationDelegate { authStatus ->
             println("🗺️ [IosConnectionEventBus] Location authorization changed: ${locationAuthString(authStatus)}")
+            if (authStatus != kCLAuthorizationStatusNotDetermined) locationAnswered.value = true
             val event = when {
                 !CLLocationManager.locationServicesEnabled() -> {
                     println("🗺️ [IosConnectionEventBus] Location services disabled at system level")
@@ -194,15 +216,19 @@ class IosConnectionEventBus(
             }
         }
 
-        locationManager = CLLocationManager().apply {
-            delegate = locationDelegate
-        }
-        println("🗺️ [IosConnectionEventBus] CLLocationManager created for monitoring")
     }
+
+    // CoreLocation calls a delegate on the run loop of the thread that made the manager; only main is sure to have one.
+    private fun mainLocationManager(): CLLocationManager =
+        locationManager ?: CLLocationManager().also {
+            it.delegate = locationDelegate
+            locationManager = it
+            println("🗺️ [IosConnectionEventBus] CLLocationManager created for monitoring")
+        }
 
     private fun getCurrentLocationState(): LocationConnectionEvent {
         val servicesEnabled = CLLocationManager.locationServicesEnabled()
-        val authStatus = locationManager?.authorizationStatus ?: kCLAuthorizationStatusNotDetermined
+        val authStatus = mainLocationManager().authorizationStatus
 
         println("🗺️ [IosConnectionEventBus] getCurrentLocationState: servicesEnabled=$servicesEnabled, auth=${locationAuthString(authStatus)}")
 
@@ -252,3 +278,7 @@ class IosConnectionEventBus(
         }
     }
 }
+
+// Location switched off for the whole device is what the page is for.
+internal fun asksForLocationAccess(servicesEnabled: Boolean, status: CLAuthorizationStatus): Boolean =
+    servicesEnabled && status == kCLAuthorizationStatusNotDetermined

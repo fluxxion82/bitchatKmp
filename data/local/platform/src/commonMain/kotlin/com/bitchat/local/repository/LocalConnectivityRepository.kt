@@ -27,4 +27,6 @@ class LocalConnectivityRepository(
             LocationConnectionEvent.DISCONNECTED -> false
         }
     }
+
+    override suspend fun askForLocationAccess(): Boolean = connectEventBus.askForLocationAccess()
 }
